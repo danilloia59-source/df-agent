@@ -31,6 +31,121 @@ export const PROVEDORES = {
   },
 };
 
+export const PRESET_QWEN = 'qwen-3.8-27b-uncensored';
+export const MOTIVO_MODELO_INDISPONIVEL = 'modelo não disponível no provedor configurado';
+
+// Presets de modelo conhecidos pelo DF Agent. Os três primeiros usam os
+// provedores gratuitos já configurados. O preset do Qwen não fixa provedor:
+// é uma API compatível com OpenAI (base URL + modelo + chave) informada pelo
+// Danilo nas variáveis LLM_BASE_URL, LLM_MODEL e LLM_API_KEY.
+export const PRESETS_MODELO = [
+  {
+    id: 'openrouter-free',
+    nome: 'OpenRouter Free',
+    provedor: 'openrouter',
+    api: {
+      formato: 'openai-compativel',
+      baseUrl: PROVEDORES.openrouter.baseUrl,
+      modelo: PROVEDORES.openrouter.modeloPadrao,
+    },
+    descricao: 'Modelo gratuito roteado pelo OpenRouter (padrão do DF Agent).',
+  },
+  {
+    id: 'groq-gpt-oss-120b',
+    nome: 'Groq GPT-OSS 120B',
+    provedor: 'groq',
+    api: {
+      formato: 'openai-compativel',
+      baseUrl: PROVEDORES.groq.baseUrl,
+      modelo: PROVEDORES.groq.modeloPadrao,
+    },
+    descricao: 'Modelo gratuito da Groq.',
+  },
+  {
+    id: 'gemini-3.8-flash',
+    nome: 'Gemini 3.8 Flash',
+    provedor: 'gemini',
+    api: {
+      formato: 'openai-compativel',
+      baseUrl: PROVEDORES.gemini.baseUrl,
+      modelo: PROVEDORES.gemini.modeloPadrao,
+    },
+    descricao: 'Modelo do Google Gemini (free tier).',
+  },
+  {
+    id: PRESET_QWEN,
+    nome: 'Qwen 3.8 27B Uncensored',
+    provedor: null,
+    requerProvedorProprio: true,
+    requisitos: ['LLM_BASE_URL', 'LLM_MODEL', 'LLM_API_KEY'],
+    api: {
+      formato: 'openai-compativel',
+      baseUrl: '',
+      modelo: '',
+      env: {
+        baseUrl: 'LLM_BASE_URL',
+        modelo: 'LLM_MODEL',
+        chave: 'LLM_API_KEY',
+      },
+    },
+    descricao:
+      'Ajuste da comunidade (abliterated) do Qwen3.8-27B, publicado no Hugging Face por orcarouter, JonathanColetti, heabsy e outros. Use por API em um provedor compatível com OpenAI que ofereça o modelo; as recusas são reduzidas, não eliminadas.',
+  },
+];
+
+export function modeloPareceQwenUncensored(modelo) {
+  const m = String(modelo || '').toLowerCase();
+  return m.includes('qwen') && (m.includes('uncensored') || m.includes('abliterated'));
+}
+
+function qwenDisponivelNoAmbiente(llm) {
+  if (llm.provedor !== 'custom') return false;
+  const pretendido = llm.presetSolicitado === PRESET_QWEN || modeloPareceQwenUncensored(llm.modelo);
+  return pretendido && Boolean(llm.baseUrl && llm.modelo && llm.apiKey);
+}
+
+function avaliarPreset(preset, llm) {
+  if (preset.id === PRESET_QWEN) {
+    if (qwenDisponivelNoAmbiente(llm)) return { disponivel: true, motivo: '' };
+    if (llm.provedor !== 'custom') return { disponivel: false, motivo: MOTIVO_MODELO_INDISPONIVEL };
+    const pretendido = llm.presetSolicitado === PRESET_QWEN || modeloPareceQwenUncensored(llm.modelo);
+    if (!pretendido) {
+      return {
+        disponivel: false,
+        motivo: 'para usar por API, defina LLM_PRESET=qwen-3.8-27b-uncensored, LLM_BASE_URL, LLM_MODEL e LLM_API_KEY',
+      };
+    }
+    const faltam = [];
+    if (!llm.baseUrl) faltam.push('LLM_BASE_URL');
+    if (!llm.modelo) faltam.push('LLM_MODEL');
+    if (!llm.apiKey) faltam.push('LLM_API_KEY');
+    return { disponivel: false, motivo: `para usar por API, configure ${faltam.join(', ')}` };
+  }
+  const mesmoModelo = llm.provedor === preset.provedor && llm.modelo === preset.api.modelo;
+  if (!mesmoModelo) return { disponivel: false, motivo: MOTIVO_MODELO_INDISPONIVEL };
+  if (!llm.configurado) return { disponivel: false, motivo: 'configure LLM_API_KEY para usar este modelo' };
+  return { disponivel: true, motivo: '' };
+}
+
+function determinarPresetAtivo(llm) {
+  if (llm.modoSimulado) {
+    return { id: 'mock', nome: 'Modo demonstração', disponivel: true, motivo: '' };
+  }
+  if (qwenDisponivelNoAmbiente(llm)) {
+    return { id: PRESET_QWEN, nome: 'Qwen 3.8 27B Uncensored', disponivel: true, motivo: '' };
+  }
+  const embutido = PRESETS_MODELO.find(
+    (p) => p.id !== PRESET_QWEN && p.provedor === llm.provedor && p.api.modelo === llm.modelo,
+  );
+  if (embutido) return { id: embutido.id, nome: embutido.nome, disponivel: Boolean(llm.configurado), motivo: '' };
+  return {
+    id: 'personalizado',
+    nome: llm.modelo || llm.provedorNome || 'Personalizado',
+    disponivel: Boolean(llm.configurado),
+    motivo: '',
+  };
+}
+
 export function carregarEnv(caminho = '.env') {
   try {
     process.loadEnvFile(path.resolve(caminho));
@@ -40,16 +155,37 @@ export function carregarEnv(caminho = '.env') {
 }
 
 export function carregarConfig(env = process.env) {
-  const provedor = String(env.LLM_PROVIDER || 'openrouter').trim().toLowerCase();
+  const presetSolicitado = String(env.LLM_PRESET || '').trim().toLowerCase();
+  const presetDef = presetSolicitado ? PRESETS_MODELO.find((p) => p.id === presetSolicitado) : null;
+  if (presetSolicitado && !presetDef) {
+    throw new Error(
+      `LLM_PRESET inválido: "${presetSolicitado}". Use ${PRESETS_MODELO.map((p) => p.id).join(', ')}.`,
+    );
+  }
+  const provedorInformado = String(env.LLM_PROVIDER || '').trim().toLowerCase();
+  // Sem LLM_PROVIDER explícito: um preset escolhido define a conexão padrão.
+  // O Qwen não tem provedor fixo; usa o modo custom (API compatível com OpenAI).
+  const provedor =
+    provedorInformado || (presetDef ? presetDef.provedor || 'custom' : 'openrouter');
   if (!PROVEDORES[provedor]) {
     throw new Error(
       `LLM_PROVIDER inválido: "${provedor}". Use openrouter, groq, gemini, custom ou mock.`,
     );
   }
   const def = PROVEDORES[provedor];
-  const baseUrl = String(env.LLM_BASE_URL || def.baseUrl || '').trim().replace(/\/+$/, '');
-  const modelo = String(env.LLM_MODEL || def.modeloPadrao || '').trim();
+  const presetDefineConexao = Boolean(presetDef && !provedorInformado);
+  const baseUrl = String(
+    env.LLM_BASE_URL || (presetDefineConexao ? presetDef.api.baseUrl : def.baseUrl) || '',
+  )
+    .trim()
+    .replace(/\/+$/, '');
+  const modelo = String(
+    env.LLM_MODEL || (presetDefineConexao ? presetDef.api.modelo : def.modeloPadrao) || '',
+  ).trim();
   const apiKey = String(env.LLM_API_KEY || '').trim();
+  const qwenPretendido = presetSolicitado === PRESET_QWEN || modeloPareceQwenUncensored(modelo);
+  // O preset do Qwen exige chave; o modo custom genérico continua aceitando APIs sem chave.
+  const chaveOk = Boolean(apiKey) || (provedor === 'custom' && !qwenPretendido);
 
   const config = {
     port: Number(env.PORT || 3000),
@@ -81,7 +217,8 @@ export function carregarConfig(env = process.env) {
       baseUrl,
       appUrl: String(env.LLM_APP_URL || env.APP_URL || '').trim(),
       timeoutMs: Math.max(10_000, Number(env.LLM_TIMEOUT_MS || 90_000)),
-      configurado: provedor === 'mock' ? true : Boolean(modelo && baseUrl && (apiKey || provedor === 'custom')),
+      presetSolicitado,
+      configurado: provedor === 'mock' ? true : Boolean(modelo && baseUrl && chaveOk),
       modoSimulado: provedor === 'mock',
     },
   };
@@ -96,7 +233,9 @@ export function carregarConfig(env = process.env) {
     throw new Error('AGENT_TOKEN é obrigatório e precisa ter pelo menos 16 caracteres.');
   }
   if (provedor === 'custom' && (!config.llm.baseUrl || !config.llm.modelo)) {
-    throw new Error('Com LLM_PROVIDER=custom, defina LLM_BASE_URL e LLM_MODEL.');
+    throw new Error(
+      'Com LLM_PROVIDER=custom (ou LLM_PRESET=qwen-3.8-27b-uncensored), defina LLM_BASE_URL e LLM_MODEL.',
+    );
   }
   if (config.dbUrl && !config.dbAuthToken && !config.dbUrl.startsWith('file:')) {
     throw new Error('TURSO_DATABASE_URL foi definida, mas TURSO_AUTH_TOKEN está vazia.');
@@ -106,11 +245,28 @@ export function carregarConfig(env = process.env) {
 }
 
 export function infoPublicaLLM(config) {
+  const llm = config.llm;
+  const presetAtivo = determinarPresetAtivo(llm);
+  const presets = PRESETS_MODELO.map((preset) => {
+    const avaliacao = avaliarPreset(preset, llm);
+    return {
+      id: preset.id,
+      nome: preset.nome,
+      api: preset.api.formato,
+      descricao: preset.descricao,
+      disponivel: avaliacao.disponivel,
+      motivo: avaliacao.motivo,
+      ativo: presetAtivo.id === preset.id,
+      ...(preset.requisitos ? { requisitos: preset.requisitos } : {}),
+    };
+  });
   return {
-    provedor: config.llm.provedor,
-    provedorNome: config.llm.provedorNome,
-    modelo: config.llm.modelo,
-    configurado: config.llm.configurado,
-    modoSimulado: config.llm.modoSimulado,
+    provedor: llm.provedor,
+    provedorNome: llm.provedorNome,
+    modelo: llm.modelo,
+    configurado: llm.configurado,
+    modoSimulado: llm.modoSimulado,
+    presetAtivo,
+    presets,
   };
 }

@@ -96,7 +96,7 @@ Para testar a interface sem nenhuma chave de modelo, use `LLM_PROVIDER=mock`. O 
 npm test
 ```
 
-Os 11 testes usam um provedor de modelo falso (servidor HTTP compatível com OpenAI) e um agente simulado; não precisam de chave nem de internet. Cobrem: configuração, login/sessão/logout/CSRF/bloqueio, chat, memória entre conversas, resumo automático, ferramentas com confirmação, recusa, falha do agente, erros do provedor, backend libSQL (o mesmo usado pelo Turso), sanitização do Markdown e classificador de risco.
+Os 15 testes automatizados usam um provedor de modelo falso (servidor HTTP compatível com OpenAI) e um agente simulado; não precisam de chave nem de internet. Cobrem: configuração, presets de modelo (incluindo a disponibilidade do Qwen por provedor), login/sessão/logout/CSRF/bloqueio, chat, memória entre conversas, resumo automático, ferramentas com confirmação, recusa, falha do agente, erros do provedor, backend libSQL (o mesmo usado pelo Turso), sanitização do Markdown e classificador de risco.
 
 Teste ponta a ponta com o agente real em Linux (opcional, precisa do Go 1.22+):
 
@@ -131,12 +131,83 @@ Todos usam a mesma camada compatível com OpenAI (Chat Completions com ferrament
 | OpenRouter Free (padrão) | `openrouter` | `openrouter/free` | <https://openrouter.ai/keys> |
 | Groq | `groq` | `openai/gpt-oss-120b` | <https://console.groq.com/keys> |
 | Google Gemini | `gemini` | `gemini-3.8-flash` | <https://aistudio.google.com/apikey> |
-| Outro compatível com OpenAI | `custom` | defina você | defina `LLM_BASE_URL` e `LLM_MODEL` |
+| Outro compatível com OpenAI | `custom` | defina você | defina `LLM_BASE_URL`, `LLM_MODEL` e `LLM_API_KEY` |
+| Qwen 3.8 27B Uncensored (por API) | `custom` | ID no provedor escolhido | provedor que hospeda o modelo (veja abaixo) |
 | Demonstração sem IA | `mock` | `df-agent-demo` | não precisa |
 
 As URLs bases já vêm configuradas: OpenRouter `https://openrouter.ai/api/v1`, Groq `https://api.groq.com/openai/v1`, Gemini `https://generativelanguage.googleapis.com/v1beta/openai`. Nomes de modelos mudam; se um deles não existir mais, escolha outro com suporte a ferramentas no painel do provedor.
 
 O modelo precisa saber usar *tool calling*. Sem isso, o chat ainda conversa, mas não executa ferramentas.
+
+### Seletor de modelo no topo do chat
+
+O botão do modelo no topo do chat (por exemplo, `OpenRouter · openrouter/free`) abre o seletor de presets. Cada item mostra o nome do preset, uma descrição e o status:
+
+- **Em uso:** é o preset ativo no momento.
+- **Disponível:** o provedor configurado pode usá-lo.
+- **Indisponível:** quando o provedor configurado não oferece aquele modelo, o item mostra a mensagem `modelo não disponível no provedor configurado`. Ao clicar, o aviso aparece também como notificação.
+
+Presets conhecidos: `OpenRouter Free`, `Groq GPT-OSS 120B`, `Gemini 3.8 Flash` e `Qwen 3.8 27B Uncensored`. O seletor **não troca chaves nem endereços sozinho**: ele lê a configuração atual do servidor e avisa o que está ou não disponível. Para trocar de modelo de verdade, altere as variáveis de ambiente e reinicie o servidor (ou reimplante no Render).
+
+### Como trocar de modelo
+
+Escolha o provedor, use a chave dele em `LLM_API_KEY` e reinicie o servidor local (`Ctrl+C` e `npm start`) ou reimplante no Render/VPS. Conversas e memórias ficam no banco e não são perdidas.
+
+**OpenRouter Free (padrão):**
+```env
+LLM_PROVIDER=openrouter
+LLM_API_KEY=sk-or-v1-...
+LLM_MODEL=openrouter/free
+```
+
+**Groq:**
+```env
+LLM_PROVIDER=groq
+LLM_API_KEY=gsk_...
+LLM_MODEL=openai/gpt-oss-120b
+```
+
+**Google Gemini:**
+```env
+LLM_PROVIDER=gemini
+LLM_API_KEY=...
+LLM_MODEL=gemini-3.8-flash
+```
+
+Opcionalmente, `LLM_PRESET` escolhe um preset pelo ID e, se `LLM_PROVIDER` não for informado, já define o provedor e o modelo padrão:
+
+| `LLM_PRESET` | Provedor resultante | Modelo |
+| --- | --- | --- |
+| `openrouter-free` | `openrouter` | `openrouter/free` |
+| `groq-gpt-oss-120b` | `groq` | `openai/gpt-oss-120b` |
+| `gemini-3.8-flash` | `gemini` | `gemini-3.8-flash` |
+| `qwen-3.8-27b-uncensored` | `custom` (API compatível com OpenAI) | o ID informado em `LLM_MODEL` |
+
+Se o `.env` já tiver `LLM_PROVIDER=openrouter`, troque ou remova essa linha ao usar outro provedor. Um `LLM_PRESET` desconhecido gera erro na inicialização com a lista de IDs válidos.
+
+### Qwen 3.8 27B Uncensored (por API)
+
+O **Qwen 3.8 27B Uncensored** é um ajuste da comunidade (**abliterated**, ou seja, com a direção de recusa removida dos pesos) do Qwen3.8-27B oficial. No Hugging Face ele aparece em repositórios de autores como [orcarouter](https://huggingface.co/orcarouter/Qwen3.8-27B-Uncensored), [JonathanColetti](https://huggingface.co/JonathanColetti/Qwen3.8-27B-Uncensored), [heabsy](https://huggingface.co/heabsy/Qwen3.8-27B-Uncensored) e outros. Os próprios cards explicam o limite: **as recusas são reduzidas, não eliminadas**. O filtro e os termos do provedor que hospeda o modelo continuam valendo.
+
+- **Não rode no PC do Danilo.** É um modelo de 27 bilhões de parâmetros (aproximadamente 56 GB em BF16); no PC ele deixaria a máquina lenta, então o DF Agent não usa modelo local. Use por API.
+- **O DF Agent não fixa nenhum provedor pago.** O preset é apenas um cliente de API compatível com OpenAI: você informa a **base URL**, o **ID do modelo** e a **chave** do provedor que escolher.
+- **OpenRouter Free, Groq e Gemini não oferecem esse preset.** Se um deles estiver configurado, o seletor mostra `modelo não disponível no provedor configurado` para o Qwen.
+- **Você precisa de um provedor que hospede o modelo.** Ele deve expor uma API compatível com OpenAI (Chat Completions com ferramentas) e o modelo deve estar disponível na sua conta. Confirme o ID exato do modelo, o preço e os limites no painel do provedor; o ID muda de um provedor para outro. O card do `orcarouter` no Hugging Face cita a OrcaRouter como exemplo de API hospedada (`https://api.orcarouter.ai/v1`, modelo `qwen/qwen3.8-27b`); é só um exemplo de terceiros, não é obrigatório e o DF Agent não inclui chave nem contratação.
+
+Exemplo de configuração no `.env` (ou nas variáveis do servidor) para usar o Qwen por API:
+```env
+LLM_PRESET=qwen-3.8-27b-uncensored
+LLM_PROVIDER=custom
+LLM_BASE_URL=https://api.orcarouter.ai/v1
+LLM_MODEL=qwen/qwen3.8-27b
+LLM_API_KEY=sk-orca-...
+```
+
+Troque a URL, o modelo e a chave pelos dados do provedor que você contratar. Com `LLM_PRESET=qwen-3.8-27b-uncensored` e `LLM_PROVIDER=custom`, o servidor valida que `LLM_BASE_URL`, `LLM_MODEL` e `LLM_API_KEY` estão presentes; sem algum deles, o chat fica bloqueado e o seletor explica o que falta. Se o ID do seu provedor contiver `qwen` e `uncensored` (ou `abliterated`), o preset também é reconhecido mesmo sem `LLM_PRESET`.
+
+- **No Render:** depois do primeiro deploy, edite as variáveis de ambiente do serviço (ou o `render.yaml`) para `LLM_PROVIDER=custom` e preencha `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY` e `LLM_PRESET`; reimplante. Sem isso, o Render continua no OpenRouter Free.
+- **No VPS:** atualize o `.env` com essas linhas e rode `./deploy.sh`.
+- **Uso responsável:** como o preset reduz recusas, vale a mesma regra do restante do projeto: use apenas em máquinas e sistemas do Danilo ou autorizados, e nunca para atacar ou burlar sistemas de terceiros. Os autores do modelo o publicam para pesquisa e testes controlados e não se responsabilizam pelo uso.
 
 ### Sobre "sem censura"
 
@@ -452,14 +523,17 @@ Em qualquer uma das opções, quem cria as contas, gera as chaves e faz o deploy
 | Download do `DFAgent.exe` bloqueado pelo Windows | SmartScreen por falta de assinatura: **Mais informações → Executar assim mesmo**. |
 | `winget` não encontrado / instalação falhou | O Windows pode não ter o App Installer ou o pacote pediu elevação. Instale o App Installer pela Microsoft Store ou instale o programa manualmente; depois tente de novo. |
 | "Não consegui falar com o servidor" no navegador | Verifique se o serviço está de pé (`/api/health`), se a URL está certa e se o deploy terminou. |
-| Sessão expira toda hora | O cookie `Secure` só funciona em HTTPS; se estiver testando em HTTP local, não use `TRUST_PROXY=1`.
+| Sessão expira toda hora | O cookie `Secure` só funciona em HTTPS; se estiver testando em HTTP local, não use `TRUST_PROXY=1`. |
 | `Origem não permitida` ao entrar atrás de um túnel/preview que troca o `Host` | Defina `PUBLIC_ORIGIN` com a URL pública (ex.: `PUBLIC_ORIGIN=https://seu-preview.exemplo.com`) e reinicie. No Render e no Caddy com domínio próprio não é necessário. |
+| Seletor mostra `modelo não disponível no provedor configurado` para o Qwen | O provedor atual (OpenRouter Free, Groq, Gemini ou demonstração) não oferece o preset. Configure `LLM_PROVIDER=custom`, `LLM_BASE_URL`, `LLM_MODEL` e `LLM_API_KEY` de um provedor que hospede o modelo (com `LLM_PRESET=qwen-3.8-27b-uncensored`) e reinicie/reimplante. |
+| `LLM_PRESET inválido` ao iniciar | Use um dos IDs da tabela de presets (`openrouter-free`, `groq-gpt-oss-120b`, `gemini-3.8-flash`, `qwen-3.8-27b-uncensored`). |
+| Qwen configurado mas chat bloqueado ou com aviso de chave | Confira se `LLM_BASE_URL`, `LLM_MODEL` e `LLM_API_KEY` estão preenchidos e se `LLM_PROVIDER=custom` (sem um `LLM_PROVIDER=openrouter` antigo no `.env`). |
 
 ## 11. O que falta e o que depende do Danilo
 
 O DF Agent está construído e testado localmente. Para ele ficar online e executando no PC, o Danilo precisa:
 
-1. **Decidir o provedor/modelo** e fornecer a chave (recomendado: OpenRouter Free, `LLM_API_KEY`; alternativas: Groq ou Gemini).
+1. **Decidir o provedor/modelo** e fornecer a chave (recomendado: OpenRouter Free, `LLM_API_KEY`; alternativas: Groq ou Gemini). Para usar o Qwen 3.8 27B Uncensored, escolha também um provedor que hospede o modelo por API compatível com OpenAI e tenha a chave dele.
 2. **Escolher a hospedagem:** Render Free + Turso Free (recomendado para começar, sem cartão) **ou** uma VPS com Docker Compose + Caddy (pede cartão e, para HTTPS, um domínio).
 3. **Criar as contas necessárias:** GitHub (para o repositório), Render e Turso (ou VPS + domínio). Nenhuma credencial está incluída no projeto.
 4. **Definir `APP_PASSWORD` e `AGENT_TOKEN`** e cadastrá-los nas variáveis do servidor. Guardar o `AGENT_TOKEN` para o instalador.

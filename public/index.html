@@ -75,7 +75,16 @@
           <span id="subtitulo-modelo" class="subtitulo"></span>
         </div>
         <div class="topo-status">
-          <span id="pill-modelo" class="pill"><span class="ponto"></span><span class="pill-texto"></span></span>
+          <div class="seletor-modelo">
+            <button id="pill-modelo" class="pill pill-botao" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="menu-modelos" title="Ver modelos e disponibilidade">
+              <span class="ponto"></span><span class="pill-texto"></span><span class="pill-seta" aria-hidden="true">▾</span>
+            </button>
+            <div id="menu-modelos" class="menu-modelos" hidden>
+              <p class="menu-modelos-titulo">Modelo do DF Agent</p>
+              <div id="lista-modelos" class="lista-modelos" role="listbox" aria-label="Modelos disponíveis"></div>
+              <p class="menu-modelos-dica">A disponibilidade depende do provedor configurado. Para trocar de modelo, ajuste as variáveis do servidor e reinicie.</p>
+            </div>
+          </div>
           <span id="pill-agente" class="pill"><span class="ponto"></span><span class="pill-texto"></span></span>
         </div>
       </header>

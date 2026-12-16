@@ -60,6 +60,8 @@ const el = {
   modalTexto: $('modal-texto'),
   modalCancelar: $('modal-cancelar'),
   modalBtnConfirmar: $('modal-btn-confirmar'),
+  menuModelos: $('menu-modelos'),
+  listaModelos: $('lista-modelos'),
 };
 el.pillModeloTexto = el.pillModelo.querySelector('.pill-texto');
 el.pillAgenteTexto = el.pillAgente.querySelector('.pill-texto');
@@ -225,6 +227,7 @@ function mostrarLogin(mensagem = '') {
   estado.tela = 'chat';
   pararPolling();
   fecharSidebar();
+  fecharMenuModelos();
   el.app.classList.add('oculto');
   el.login.classList.remove('oculto');
   el.app.setAttribute('aria-hidden', 'true');
@@ -358,17 +361,18 @@ function aplicarStatus() {
   const l = estado.llm;
   if (l) {
     if (l.modoSimulado) {
-      el.pillModelo.className = 'pill demo';
+      el.pillModelo.className = 'pill demo pill-botao';
       el.pillModeloTexto.textContent = 'Modo demonstração';
     } else if (!l.configurado) {
-      el.pillModelo.className = 'pill erro';
+      el.pillModelo.className = 'pill erro pill-botao';
       el.pillModeloTexto.textContent = 'Modelo sem chave';
     } else {
-      el.pillModelo.className = 'pill ok';
+      el.pillModelo.className = 'pill ok pill-botao';
       el.pillModeloTexto.textContent = `${l.provedorNome} · ${l.modelo}`;
     }
-    el.pillModelo.title = `Provedor: ${l.provedorNome} | Modelo: ${l.modelo}`;
+    el.pillModelo.title = `Ver modelos e disponibilidade. Provedor: ${l.provedorNome} | Modelo: ${l.modelo}`;
   }
+  renderizarListaModelos();
 
   if (!l) {
     el.faixaAviso.hidden = true;
@@ -400,6 +404,101 @@ function aplicarStatus() {
   el.badgeMemoria.textContent = String(estado.memoriaQuantidade ?? 0);
   if (estado.tela === 'chat') el.subtituloModelo.textContent = textoModelo();
   atualizarComposer();
+}
+
+// ------------------------------------------------------ seletor de modelo
+function fecharMenuModelos() {
+  if (!el.menuModelos) return;
+  el.menuModelos.hidden = true;
+  el.pillModelo.setAttribute('aria-expanded', 'false');
+}
+
+function alternarMenuModelos() {
+  if (el.menuModelos.hidden) {
+    renderizarListaModelos();
+    el.menuModelos.hidden = false;
+    el.listaModelos.scrollTop = 0;
+    el.pillModelo.setAttribute('aria-expanded', 'true');
+  } else {
+    fecharMenuModelos();
+  }
+}
+
+function itensModelos() {
+  const l = estado.llm;
+  if (!l) return [];
+  const itens = [];
+  const ativo = l.presetAtivo;
+  if (ativo?.id === 'mock') {
+    itens.push({
+      id: 'mock',
+      nome: 'Modo demonstração',
+      descricao: 'Respostas simuladas, sem modelo de IA real conectado.',
+      ativo: true,
+      disponivel: true,
+      motivo: '',
+    });
+  } else if (ativo?.id === 'personalizado') {
+    itens.push({
+      id: 'personalizado',
+      nome: 'Personalizado',
+      descricao: `${l.provedorNome} · ${l.modelo}`,
+      ativo: true,
+      disponivel: Boolean(l.configurado),
+      motivo: l.configurado ? '' : 'configure LLM_API_KEY no servidor',
+    });
+  }
+  for (const preset of l.presets || []) itens.push(preset);
+  return itens;
+}
+
+function renderizarListaModelos() {
+  if (!el.listaModelos) return;
+  const l = estado.llm;
+  el.listaModelos.replaceChildren();
+  if (!l) return;
+  for (const item of itensModelos()) {
+    const indisponivel = item.disponivel === false;
+    const botao = criar(
+      'button',
+      `modelo-opcao${item.ativo ? ' ativo' : ''}${indisponivel ? ' indisponivel' : ''}`,
+    );
+    botao.type = 'button';
+    botao.dataset.modeloId = item.id;
+    botao.setAttribute('role', 'option');
+    botao.setAttribute('aria-selected', item.ativo ? 'true' : 'false');
+    if (indisponivel) botao.setAttribute('aria-disabled', 'true');
+
+    const topo = criar('span', 'modelo-topo');
+    topo.appendChild(criar('strong', 'modelo-nome', item.nome));
+    const rotulo = item.ativo ? 'Em uso' : indisponivel ? 'Indisponível' : 'Disponível';
+    topo.appendChild(
+      criar('span', `modelo-tag${item.ativo ? ' ativo' : ''}${indisponivel ? ' indisponivel' : ''}`, rotulo),
+    );
+    botao.appendChild(topo);
+
+    if (item.motivo) botao.appendChild(criar('span', 'modelo-motivo', item.motivo));
+    if (item.descricao) botao.appendChild(criar('span', 'modelo-descricao', item.descricao));
+    if (Array.isArray(item.requisitos) && item.requisitos.length) {
+      botao.appendChild(
+        criar('span', 'modelo-dica', `API compatível com OpenAI: defina ${item.requisitos.join(', ')} no servidor.`),
+      );
+    }
+    el.listaModelos.appendChild(botao);
+  }
+}
+
+function escolherModelo(id) {
+  const item = itensModelos().find((i) => i.id === id);
+  if (!item) return;
+  if (item.disponivel === false) {
+    toast(`${item.nome}: ${item.motivo || 'modelo não disponível no provedor configurado'}`, 'erro');
+    return;
+  }
+  if (!item.ativo) {
+    toast('Para trocar de modelo, ajuste LLM_PRESET, LLM_PROVIDER, LLM_BASE_URL, LLM_MODEL e LLM_API_KEY no servidor e reinicie.', 'info');
+  }
+  fecharMenuModelos();
 }
 
 // ------------------------------------------------------------ sidebar
@@ -1043,6 +1142,21 @@ el.listaMemorias.addEventListener('click', (evento) => {
 });
 
 el.formMemoria.addEventListener('submit', adicionarMemoria);
+
+el.pillModelo.addEventListener('click', (evento) => {
+  evento.stopPropagation();
+  alternarMenuModelos();
+});
+el.listaModelos.addEventListener('click', (evento) => {
+  const alvo = evento.target instanceof Element ? evento.target.closest('[data-modelo-id]') : null;
+  if (alvo) escolherModelo(alvo.dataset.modeloId);
+});
+document.addEventListener('click', (evento) => {
+  if (el.menuModelos.hidden) return;
+  if (!(evento.target instanceof Node)) return;
+  if (el.menuModelos.contains(evento.target) || el.pillModelo.contains(evento.target)) return;
+  fecharMenuModelos();
+});
 el.btnMemoria.addEventListener('click', () => abrirMemoria({ atualizarHash: true }));
 el.btnVoltarChat.addEventListener('click', () => {
   if (estado.atual) {
@@ -1061,7 +1175,10 @@ el.btnMenu.addEventListener('click', abrirSidebar);
 el.btnFecharSidebar.addEventListener('click', fecharSidebar);
 el.fundoSidebar.addEventListener('click', fecharSidebar);
 document.addEventListener('keydown', (evento) => {
-  if (evento.key === 'Escape') fecharSidebar();
+  if (evento.key === 'Escape') {
+    fecharSidebar();
+    fecharMenuModelos();
+  }
 });
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden && estado.autenticado) atualizarStatus();
