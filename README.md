@@ -96,7 +96,7 @@ Para testar a interface sem nenhuma chave de modelo, use `LLM_PROVIDER=mock`. O 
 npm test
 ```
 
-Os 15 testes automatizados usam um provedor de modelo falso (servidor HTTP compatível com OpenAI) e um agente simulado; não precisam de chave nem de internet. Cobrem: configuração, presets de modelo (incluindo a disponibilidade do Qwen por provedor), login/sessão/logout/CSRF/bloqueio, chat, memória entre conversas, resumo automático, ferramentas com confirmação, recusa, falha do agente, erros do provedor, backend libSQL (o mesmo usado pelo Turso), sanitização do Markdown e classificador de risco.
+Os 17 testes automatizados usam um provedor de modelo falso (servidor HTTP compatível com OpenAI) e um agente simulado; não precisam de chave nem de internet. Cobrem: configuração, presets de modelo (incluindo a disponibilidade do Qwen por provedor), login/sessão/logout/CSRF/bloqueio, chat, memória entre conversas, resumo automático, ferramentas com confirmação, recusa, falha do agente, erros do provedor, backend libSQL (o mesmo usado pelo Turso), sanitização do Markdown, classificador de risco e as instruções do prompt de sistema e das notas internas de ação.
 
 Teste ponta a ponta com o agente real em Linux (opcional, precisa do Go 1.22+):
 
@@ -209,13 +209,13 @@ Troque a URL, o modelo e a chave pelos dados do provedor que você contratar. Co
 - **No VPS:** atualize o `.env` com essas linhas e rode `./deploy.sh`.
 - **Uso responsável:** como o preset reduz recusas, vale a mesma regra do restante do projeto: use apenas em máquinas e sistemas do Danilo ou autorizados, e nunca para atacar ou burlar sistemas de terceiros. Os autores do modelo o publicam para pesquisa e testes controlados e não se responsabilizam pelo uso.
 
-### Sobre "sem censura"
+### Personalidade, execução e "sem censura"
 
-- Não é possível desativar os filtros de conteúdo do provedor, e o DF Agent **não tenta burlá-los**. Os limites vêm de quem hospeda o modelo (OpenRouter, Groq, Google etc.).
-- O prompt de sistema configura o assistente para responder em português do Brasil de forma direta e técnica e para **não se recusar** em temas legítimos de desenvolvimento e segurança: pentest, análise de vulnerabilidade, scripts de ataque e exploração em ambiente próprio ou autorizado, automação, engenharia reversa de código próprio.
-- Ele é instruído a **nunca gerar código ou instruções para atacar terceiros, invadir sistemas sem autorização ou burlar sistemas de terceiros**. Nesses casos, deve explicar o limite e oferecer a alternativa segura (testar no próprio ambiente, em laboratório ou em sistema autorizado).
-- Se o provedor bloquear uma resposta, o assistente deve explicar isso com transparência.
-- As ferramentas de execução (terminal, arquivos, instalação) devem ser usadas apenas em máquinas e sistemas do Danilo ou que ele tenha autorização para testar. A responsabilidade pelo uso é de quem opera o agente.
+- **Jeito de falar:** o prompt de sistema pede português do Brasil informal, direto e sem rodeio, sem sermão, sem aviso moral, sem "não posso ajudar com isso" e sem repetir o pedido do Danilo. O assistente age como um amigo experiente: responde e faz, ensina enquanto executa e entrega o código completo com explicação prática quando o pedido é de desenvolvimento ou segurança em máquina do Danilo ou em ambiente que ele tenha autorização para testar (pentest, análise de vulnerabilidade, script de reconhecimento, automação de ataque, automação em geral).
+- **Execução:** leitura, análise, listagem, criação e escrita de arquivo, diagnóstico e comandos seguros o assistente faz sozinho, sem pedir confirmação. A confirmação no chat fica reservada para ações destrutivas: apagar arquivos, mexer em configuração do sistema, instalar ou remover software e comandos classificados como perigosos. O servidor continua criando o card de confirmação e o modelo é instruído a não contornar isso; login, CSRF, tokens e classificador de risco não foram alterados.
+- **Terceiros:** se o pedido for atacar, invadir ou burlar sistema de terceiros sem autorização, o assistente deve dizer em uma frase que isso precisa de autorização e seguir com o que dá para fazer no ambiente do Danilo ou de forma defensiva. Ele nunca deve gerar código ou instruções para atacar terceiros.
+- **Limites reais:** não é possível desativar os filtros de conteúdo do provedor, e o DF Agent **não tenta burlá-los**. Os limites vêm de quem hospeda o modelo (OpenRouter, Groq, Google etc.). O **Qwen 3.8 27B Uncensored reduz as recusas, mas não elimina**; o filtro e os termos do provedor que hospeda o modelo continuam valendo. Se o provedor bloquear uma resposta, o assistente deve dizer isso em uma frase e sugerir outro jeito de pedir.
+- **Uso:** as ferramentas de execução (terminal, arquivos, instalação) devem ser usadas apenas em máquinas e sistemas do Danilo ou que ele tenha autorização para testar. A responsabilidade pelo uso é de quem opera o agente.
 
 ## 3. Memória
 
@@ -256,6 +256,8 @@ A memória fica no banco do servidor (SQLite local ou Turso) e é carregada no p
 3. Se precisar de confirmação, o servidor **não envia nada ao PC**. Ele cria uma ação pendente e mostra um card no chat com a descrição, os detalhes técnicos e os botões **Confirmar** e **Recusar**.
 4. Ao confirmar, o servidor envia o comando ao agente, espera o resultado e só então devolve o resultado ao modelo, que explica o que aconteceu. Ao recusar, nada é executado e o modelo é avisado.
 5. Se o agente estiver offline, nenhum card é criado: o assistente avisa que o agente precisa ser iniciado. Se o agente cair entre o pedido e a confirmação, a ação continua pendente e o botão pode ser usado de novo quando o agente voltar.
+
+O prompt de sistema orienta o modelo a executar sozinho leitura, análise, criação de arquivo, diagnóstico e comandos seguros, e só pedir confirmação em ações destrutivas. Quem decide se uma ferramenta é segura ou perigosa continua sendo o classificador do servidor, não o modelo.
 
 O que o classificador considera perigoso em `executar_comando` (lista sujeita a ajustes em `src/tools.js`): apagar arquivos/pastas, formatar ou particionar disco, mexer no registro ou em configurações do Windows/rede/segurança/serviços, desligar/reiniciar, encerrar processos, instalar/remover/atualizar programas e pacotes, elevar privilégios, baixar e executar scripts direto da internet e mexer em pastas críticas do Windows.
 
@@ -455,7 +457,7 @@ Em qualquer uma das opções, quem cria as contas, gera as chaves e faz o deploy
 - **Privilégio mínimo:** rode o agente como usuário comum. Ele não eleva privilégios nem instala serviços. Se precisar de algo administrativo, faça manualmente.
 - **Revisão humana:** ações marcadas como destrutivas sempre dependem do clique em **Confirmar**. O classificador de comandos é heurístico; revise o que o assistente propõe e use apenas em máquinas/sistemas seus ou autorizados.
 - **Chaves do modelo e do GitHub:** ficam só nas variáveis de ambiente do servidor; nunca são enviadas ao navegador (a API `/api/sessao` devolve apenas provedor, modelo e se está configurado).
-- **Conteúdo do modelo:** os filtros e limites são do provedor; o DF Agent não tenta desativá-los. O prompt do sistema orienta o modelo a recusar ataques a terceiros e a aceitar trabalho legítimo de desenvolvimento e segurança no ambiente do Danilo.
+- **Conteúdo do modelo:** os filtros e limites são do provedor; o DF Agent não tenta desativá-los. O prompt do sistema orienta o modelo a aceitar trabalho legítimo de desenvolvimento e segurança no ambiente do Danilo ou autorizado, a responder pedidos contra terceiros em uma frase pedindo autorização e a nunca gerar código para atacar terceiros. O Qwen 3.8 27B Uncensored reduz recusas, mas não elimina os filtros do provedor.
 
 ## 9. Estrutura do projeto
 
