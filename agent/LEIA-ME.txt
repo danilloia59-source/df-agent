@@ -1,0 +1,116 @@
+DF AGENT - AGENTE DO WINDOWS
+============================
+
+Este pacote liga o seu PC ao DF Agent que roda na nuvem. O agente e leve
+(um unico executavel, sem instalar Python, Node ou nenhuma dependencia no PC)
+e so executa o que o servidor mandar, dentro da pasta de trabalho permitida.
+
+ARQUIVOS DO PACOTE
+------------------
+  DFAgent.exe       programa do agente (roda em segundo plano)
+  instalar.bat      instalador (clique duas vezes)
+  instalar.ps1      script chamado pelo instalar.bat
+  desinstalar.bat   remove o agente deste usuario
+  desinstalar.ps1   script chamado pelo desinstalar.bat
+  LEIA-ME.txt       este arquivo
+
+ANTES DE INSTALAR, TENHA EM MAOS
+--------------------------------
+  1. O endereco do servidor, por exemplo:
+       https://df-agent.onrender.com
+     (ou http://SEU_IP:3000 se voce subiu em VPS sem HTTPS)
+  2. O token do agente (AGENT_TOKEN), o mesmo que esta configurado no servidor.
+     Ele e diferente da senha do chat. Nao compartilhe o token.
+
+COMO INSTALAR
+-------------
+  1. Extraia o zip para uma pasta qualquer (nao rode direto de dentro do zip).
+  2. Clique duas vezes em instalar.bat.
+  3. Informe o endereco do servidor.
+  4. Cole o token do agente e tecle Enter (o texto nao aparece na tela).
+  5. Aceite a pasta de trabalho padrao (Enter) ou digite outra.
+     A pasta padrao e C:\Users\SEU_USUARIO\DFAgentWorkspace.
+     Tudo que o agente cria, le, edita ou apaga fica dentro dela.
+  6. Espere a mensagem "DF Agent instalado e iniciado".
+
+O QUE O INSTALADOR FAZ
+----------------------
+  - copia o agente para %LOCALAPPDATA%\DFAgent
+  - salva config.json nessa pasta (contem o token; nao compartilhe)
+  - cria o atalho "DF Agent" na Area de Trabalho
+  - cria o atalho "DF Agent" na pasta Inicializar do Windows, para iniciar
+    sozinho a cada login (nao precisa de administrador)
+  - inicia o agente agora, sem janela visivel
+  - testa se o servidor responde em /api/health
+
+COMO SABER SE ESTA FUNCIONANDO
+------------------------------
+  - Abra o chat no navegador e faca login.
+  - No topo deve aparecer "Agente online". Se aparecer "Agente offline",
+    espere alguns segundos ou veja o log.
+  - Log: %LOCALAPPDATA%\DFAgent\agent.log
+  - Teste no chat: "Liste os arquivos da pasta de trabalho".
+
+O QUE O AGENTE PODE FAZER NO PC
+-------------------------------
+  - executar comandos no PowerShell, dentro da pasta de trabalho
+  - ler, listar e escrever arquivos dentro da pasta de trabalho
+  - apagar arquivos (SEMPRE pede confirmacao no chat antes)
+  - instalar programas e pacotes com winget, pip, npm ou Chocolatey
+    (SEMPRE pede confirmacao no chat antes)
+  - comandos classificados como perigosos (apagar, mexer no registro ou em
+    configuracoes do Windows, instalar, desligar, baixar e executar scripts)
+    tambem pedem confirmacao no chat
+  - o resto (listar arquivos, ler, escrever, rodar scripts e comandos
+    normais) executa sozinho
+
+LIMITES IMPORTANTES
+-------------------
+  - O agente so acessa a pasta de trabalho escolhida. Caminhos com "..",
+    letras de unidade (C:), caminhos absolutos e links simbolicos sao
+    recusados.
+  - O agente roda com os seus privilegios de usuario comum. Ele nao vira
+    administrador sozinho. Instalacoes com winget podem pedir elevacao ou
+    abrir uma janela do proprio instalador; se precisar, rode o agente como
+    administrador ou instale manualmente.
+  - A pasta de trabalho NAO e apagada ao desinstalar.
+  - Se voce mover a pasta de trabalho, rode o instalar.bat de novo.
+  - Duas copias do agente nao rodam ao mesmo tempo na mesma sessao.
+
+ATALHO DA AREA DE TRABALHO
+--------------------------
+  O atalho "DF Agent" inicia o agente em segundo plano (sem janela). Se ele
+  ja estiver rodando pelo inicio automatico, clicar no atalho nao duplica
+  nada. Para ver o status, use o chat. Para ver o log, abra:
+    %LOCALAPPDATA%\DFAgent\agent.log
+
+DESINSTALAR
+-----------
+  - Clique em Iniciar, digite %LOCALAPPDATA%\DFAgent, abra a pasta e clique
+    duas vezes em desinstalar.bat; ou
+  - Pelas Configuracoes do Windows, remova o atalho da pasta Inicializar,
+    pare o processo DFAgent.exe e apague a pasta %LOCALAPPDATA%\DFAgent.
+  A desinstalacao remove o token salvo no PC e os atalhos. A pasta de
+  trabalho continua intacta.
+
+PROBLEMAS COMUNS
+----------------
+  - "Agente offline" no chat:
+      * confira se o DFAgent.exe esta rodando no Gerenciador de Tarefas;
+      * confira endereco do servidor e token em config.json;
+      * veja o final do agent.log;
+      * se o servidor estiver em plano gratis (Render), ele pode estar
+        dormindo: abra o site uma vez e espere acordar.
+  - Token recusado (HTTP 401): o token do config.json nao e o mesmo
+    AGENT_TOKEN do servidor. Rode o instalar.bat de novo e cole o token certo.
+  - Instalacao pede confirmacao e voce recusou: nada foi executado.
+  - Esquecer uma memoria: peca no chat para abrir a tela "Memoria" e apague
+    o item; o agente nao apaga memorias por conta propria.
+
+SEGURANCA
+---------
+  - Use HTTPS no servidor quando ele estiver na internet. O token viaja no
+    cabecalho Authorization; sem HTTPS ele pode ser interceptado.
+  - Quem tiver o AGENT_TOKEN consegue conectar um agente falso ao servidor e
+    receber comandos. Guarde o token como uma senha.
+  - Nao rode o agente em computadores de terceiros sem autorizacao.

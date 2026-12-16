@@ -1,0 +1,470 @@
+# DF Agent
+
+Assistente pessoal de IA do Danilo. Conversa com você pela nuvem, lembra do que é importante entre conversas e executa tarefas no seu PC Windows por meio de um agente leve. Interface, documentação e respostas do assistente em português do Brasil.
+
+> **Resumo do estado:** o servidor, o chat, a memória, as ferramentas com confirmação, o protocolo servidor-agente e o agente real (compilado para Linux) foram testados aqui. O instalador do Windows e o executável `DFAgent.exe` estão prontos no pacote `agent/`, mas a instalação no PC do Danilo precisa ser feita por ele no Windows. A chave do modelo, as contas de hospedagem e o deploy também ficam para ele. Veja [RELATORIO.md](RELATORIO.md).
+
+## Capturas
+
+Feitas no preview local com `LLM_PROVIDER=mock` e o agente real em Linux; os detalhes dos testes estão em [RELATORIO.md](RELATORIO.md).
+
+| Login | Chat |
+| --- | --- |
+| ![Login](docs/capturas/login.png) | ![Chat](docs/capturas/chat.png) |
+
+| Confirmação de ação destrutiva | Tela de memória |
+| --- | --- |
+| ![Confirmação](docs/capturas/confirmacao.png) | ![Memória](docs/capturas/memoria.png) |
+
+| Celular: chat | Celular: memória |
+| --- | --- |
+| ![Chat no celular](docs/capturas/mobile-chat.png) | ![Memória no celular](docs/capturas/mobile-memoria.png) |
+
+## Como funciona
+
+```
+ Danilo (navegador no PC ou celular)
+        │  HTTPS + login (cookie de sessão)
+        ▼
+ ┌───────────────────────────────────────────────────────────┐
+ │  Servidor DF Agent na nuvem (Node.js, Docker)             │
+ │  • interface web (chat + memória)                         │
+ │  • login por senha                                        │
+ │  • cérebro: OpenRouter Free / Groq / Gemini / compatível  │
+ │  • memória persistente (SQLite local ou Turso)            │
+ │  • busca web, GitHub e classificação de risco             │
+ └───────────────────────────┬───────────────────────────────┘
+                             │  HTTPS + token do agente
+                             │  (long-poll de comandos e resultados)
+                             ▼
+ ┌───────────────────────────────────────────────────────────┐
+ │  DF Agent no PC Windows (DFAgent.exe, sem dependências)   │
+ │  • comandos PowerShell        • ler / listar / escrever   │
+ │  • apagar arquivos            • instalar pacotes          │
+ │  Tudo restrito à pasta de trabalho permitida              │
+ └───────────────────────────────────────────────────────────┘
+```
+
+O cérebro fica na nuvem. O PC não roda modelo de IA e não precisa de Ollama, Python ou Node para o agente funcionar. O agente é um executável único de aproximadamente 7 MB.
+
+## O que está incluído
+
+- **Chat web** responsivo (desktop e celular), com histórico, criação, troca e exclusão de conversas.
+- **Login por senha** (`APP_PASSWORD`), sessão em cookie `HttpOnly` + `SameSite=Lax`, bloqueio após 8 tentativas erradas, proteção contra CSRF e limite de tamanho de requisição.
+- **Camada de modelo configurável**: OpenRouter (padrão), Groq, Google Gemini, qualquer provedor compatível com OpenAI e um modo `mock` de demonstração. Nada de modelo local.
+- **Memória persistente**: fatos, preferências, decisões e resumos automáticos de conversas antigas. O Danilo vê, adiciona e apaga memórias na tela **Memória**.
+- **Ferramentas**: executar comando no terminal do PC, ler/listar/escrever/apagar arquivos, instalar pacotes, pesquisar na web e consultar GitHub.
+- **Confirmação no chat** para ações destrutivas: apagar arquivos, mexer em configuração do sistema, instalar software e comandos classificados como perigosos. O resto executa sozinho.
+- **Agente Windows**: `DFAgent.exe` + `instalar.bat`, atalho na Área de Trabalho, início automático na pasta Inicializar do Windows, log e desinstalador.
+- **Deploy**: `Dockerfile`, `docker-compose.yml` com volume, `render.yaml` (plano free) e guia com Turso para memória permanente no Render.
+
+## 1. Rodar localmente
+
+Requer Node.js 22.5 ou mais novo (recomendado: Node 24). O banco local usa o `node:sqlite` embutido.
+
+```bash
+npm ci
+cp .env.example .env
+# edite o .env (veja abaixo)
+npm start
+```
+
+Abra `http://localhost:3000` e entre com a senha definida em `APP_PASSWORD`.
+
+Para gerar senha e token fortes (rode duas vezes e use um valor em cada variável):
+
+```bash
+node -e "console.log(require('node:crypto').randomBytes(24).toString('base64url'))"
+# ou: openssl rand -base64 24
+```
+
+No `.env`, o mínimo é:
+
+```env
+APP_PASSWORD=uma-senha-forte-sua
+AGENT_TOKEN=um-token-aleatorio-grande
+LLM_PROVIDER=openrouter
+LLM_API_KEY=sua-chave-do-openrouter
+LLM_MODEL=openrouter/free
+```
+
+Para testar a interface sem nenhuma chave de modelo, use `LLM_PROVIDER=mock`. O modo demonstração responde com textos fixos e aceita alguns comandos simples ("lembre que...", "liste os arquivos", "crie o arquivo teste.txt com olá mundo", "apague o arquivo teste.txt"). A interface mostra uma faixa dizendo que é modo demonstração; não é uma IA real.
+
+### Testes automatizados
+
+```bash
+npm test
+```
+
+Os 11 testes usam um provedor de modelo falso (servidor HTTP compatível com OpenAI) e um agente simulado; não precisam de chave nem de internet. Cobrem: configuração, login/sessão/logout/CSRF/bloqueio, chat, memória entre conversas, resumo automático, ferramentas com confirmação, recusa, falha do agente, erros do provedor, backend libSQL (o mesmo usado pelo Turso), sanitização do Markdown e classificador de risco.
+
+Teste ponta a ponta com o agente real em Linux (opcional, precisa do Go 1.22+):
+
+```bash
+GO=/caminho/para/go bash agent/build.sh
+DF_AGENT_BIN=agent/bin/df-agent-linux node tests/e2e-agente-real.mjs
+```
+
+Ele sobe o servidor com modelo falso, inicia o `DFAgent` real, cria/lê/lista arquivos, roda um comando, tenta escapar da pasta de trabalho (bloqueado), segue link simbólico (bloqueado), apaga arquivo só depois de confirmar e testa uma falha. No Windows, o mesmo binário é `DFAgent.exe`.
+
+## 2. Configurar o modelo (cérebro)
+
+O padrão é **OpenRouter Free**, com o modelo **`openrouter/free`**. É um roteador gratuito do OpenRouter que escolhe um modelo gratuito com suporte a ferramentas. Não precisa de cartão.
+
+1. Crie uma conta em <https://openrouter.ai> e gere uma chave em <https://openrouter.ai/keys>.
+2. No `.env` local ou nas variáveis do servidor, defina:
+   ```env
+   LLM_PROVIDER=openrouter
+   LLM_API_KEY=sk-or-v1-...
+   LLM_MODEL=openrouter/free
+   ```
+3. Reinicie o servidor. No topo do chat deve aparecer `OpenRouter · openrouter/free` e o chat fica liberado.
+
+Modelos e limites gratuitos mudam com frequência. Se `openrouter/free` falhar ou limitar, veja os modelos com preço zero em <https://openrouter.ai/models?max_price=0>, escolha um com suporte a ferramentas e coloque o ID em `LLM_MODEL`. O OpenRouter pode exigir que você ative a opção de usar modelos gratuitos nas configurações da conta.
+
+### Outros provedores
+
+Todos usam a mesma camada compatível com OpenAI (Chat Completions com ferramentas). Basta trocar as variáveis e reiniciar. Use a mesma `LLM_API_KEY` para a chave do provedor escolhido.
+
+| Provedor | `LLM_PROVIDER` | `LLM_MODEL` de exemplo | Onde obter a chave |
+| --- | --- | --- | --- |
+| OpenRouter Free (padrão) | `openrouter` | `openrouter/free` | <https://openrouter.ai/keys> |
+| Groq | `groq` | `openai/gpt-oss-120b` | <https://console.groq.com/keys> |
+| Google Gemini | `gemini` | `gemini-3.8-flash` | <https://aistudio.google.com/apikey> |
+| Outro compatível com OpenAI | `custom` | defina você | defina `LLM_BASE_URL` e `LLM_MODEL` |
+| Demonstração sem IA | `mock` | `df-agent-demo` | não precisa |
+
+As URLs bases já vêm configuradas: OpenRouter `https://openrouter.ai/api/v1`, Groq `https://api.groq.com/openai/v1`, Gemini `https://generativelanguage.googleapis.com/v1beta/openai`. Nomes de modelos mudam; se um deles não existir mais, escolha outro com suporte a ferramentas no painel do provedor.
+
+O modelo precisa saber usar *tool calling*. Sem isso, o chat ainda conversa, mas não executa ferramentas.
+
+### Sobre "sem censura"
+
+- Não é possível desativar os filtros de conteúdo do provedor, e o DF Agent **não tenta burlá-los**. Os limites vêm de quem hospeda o modelo (OpenRouter, Groq, Google etc.).
+- O prompt de sistema configura o assistente para responder em português do Brasil de forma direta e técnica e para **não se recusar** em temas legítimos de desenvolvimento e segurança: pentest, análise de vulnerabilidade, scripts de ataque e exploração em ambiente próprio ou autorizado, automação, engenharia reversa de código próprio.
+- Ele é instruído a **nunca gerar código ou instruções para atacar terceiros, invadir sistemas sem autorização ou burlar sistemas de terceiros**. Nesses casos, deve explicar o limite e oferecer a alternativa segura (testar no próprio ambiente, em laboratório ou em sistema autorizado).
+- Se o provedor bloquear uma resposta, o assistente deve explicar isso com transparência.
+- As ferramentas de execução (terminal, arquivos, instalação) devem ser usadas apenas em máquinas e sistemas do Danilo ou que ele tenha autorização para testar. A responsabilidade pelo uso é de quem opera o agente.
+
+## 3. Memória
+
+A memória fica no banco do servidor (SQLite local ou Turso) e é carregada no prompt de sistema de toda conversa nova.
+
+| Tipo | O que guarda | Como entra |
+| --- | --- | --- |
+| `fato` | Dados duradouros sobre o Danilo e o ambiente | Ferramenta `salvar_memoria` ou tela Memória |
+| `preferencia` | Gostos e jeitos de trabalhar | Ferramenta `salvar_memoria` ou tela Memória |
+| `decisao` | Escolhas e combinados | Ferramenta `salvar_memoria` ou tela Memória |
+| `resumo` | Resumo de uma conversa | Automático a cada `SUMMARY_EVERY` mensagens (padrão 6) ou tela Memória |
+
+- O assistente recebe a instrução de chamar `salvar_memoria` quando o Danilo contar algo duradouro, e de não salvar senhas, tokens ou chaves.
+- **Resumo automático:** quando a conversa junta 6 mensagens novas desde o último resumo, o servidor pede ao modelo um resumo curto e o guarda como memória do tipo `resumo`, ligado à conversa. O resumo é atualizado (não duplicado) a cada novo bloco de 6 mensagens. Isso gasta uma chamada extra de modelo; em provedores gratuitos, conta no limite.
+- **Entre conversas e sessões:** tudo fica no banco. Ao abrir uma conversa nova, os fatos, preferências, decisões e resumos são incluídos no prompt. O login pode ser refeito ou o servidor reiniciado que a memória continua (desde que o banco seja persistente).
+- **Ver e apagar:** abra **Memória** no menu lateral. Cada item mostra o tipo, o texto e a data; o botão **Apagar** remove na hora. Também dá para adicionar memórias manualmente. O assistente não tem ferramenta para apagar memórias; quem apaga é o Danilo na tela.
+- **Excluir uma conversa** apaga as mensagens, as ações pendentes e o resumo daquela conversa. Fatos, preferências e decisões continuam guardados até serem apagados na tela Memória.
+- Limites de contexto: até 30 mensagens recentes por conversa e cerca de 12.000 caracteres de memória no prompt, para caber nos limites de provedores gratuitos. Memórias mais antigas podem ser omitidas quando o bloco passa do limite.
+
+## 4. Ferramentas e confirmação
+
+| Ferramenta | Onde executa | Pede confirmação? |
+| --- | --- | --- |
+| `salvar_memoria` | Servidor | Não |
+| `pesquisar_web` | Servidor | Não |
+| `consultar_github` | Servidor (somente leitura) | Não |
+| `listar_arquivos` | PC, dentro da pasta de trabalho | Não |
+| `ler_arquivo` | PC, dentro da pasta de trabalho | Não |
+| `escrever_arquivo` | PC, dentro da pasta de trabalho | Não |
+| `executar_comando` | PC, PowerShell na pasta de trabalho | Só quando o classificador marca como perigoso |
+| `apagar_arquivo` | PC, dentro da pasta de trabalho | **Sempre** |
+| `instalar_pacote` | PC, `winget`, `pip`, `npm` ou `choco` | **Sempre** |
+
+### Como funciona a confirmação
+
+1. O modelo pede uma ferramenta.
+2. O servidor valida os argumentos e avalia o risco. Se for segura, executa e devolve o resultado ao modelo.
+3. Se precisar de confirmação, o servidor **não envia nada ao PC**. Ele cria uma ação pendente e mostra um card no chat com a descrição, os detalhes técnicos e os botões **Confirmar** e **Recusar**.
+4. Ao confirmar, o servidor envia o comando ao agente, espera o resultado e só então devolve o resultado ao modelo, que explica o que aconteceu. Ao recusar, nada é executado e o modelo é avisado.
+5. Se o agente estiver offline, nenhum card é criado: o assistente avisa que o agente precisa ser iniciado. Se o agente cair entre o pedido e a confirmação, a ação continua pendente e o botão pode ser usado de novo quando o agente voltar.
+
+O que o classificador considera perigoso em `executar_comando` (lista sujeita a ajustes em `src/tools.js`): apagar arquivos/pastas, formatar ou particionar disco, mexer no registro ou em configurações do Windows/rede/segurança/serviços, desligar/reiniciar, encerrar processos, instalar/remover/atualizar programas e pacotes, elevar privilégios, baixar e executar scripts direto da internet e mexer em pastas críticas do Windows.
+
+**Importante:** o classificador é uma heurística, não uma barreira de segurança completa. Um comando fora da lista executa sozinho, inclusive operações que podem causar dano por acidente (por exemplo, um script Python que apaga arquivos). As travas reais são: o token do agente, a pasta de trabalho restrita, a confirmação das ações marcadas, os privilégios normais do usuário e o bom senso de revisar os cards. Use o agente somente na sua máquina e com o que você pretende executar.
+
+### Limites do agente no PC
+
+- Só aceita caminhos relativos dentro da pasta de trabalho. Bloqueia `..`, caminhos absolutos, letras de unidade (`C:`), links simbólicos e nomes com caracteres de controle.
+- Leitura de arquivo: até 200.000 bytes; binários são recusados. Escrita: até 200.000 caracteres. Saída de comando: até 64 KB (o restante é cortado com aviso).
+- Comandos: tempo limite padrão de 120 segundos; instalações: até 270 segundos. O servidor espera até 120 s por comando e 300 s por instalação.
+- O agente roda como usuário comum. Ele não eleva privilégios sozinho. Alguns instaladores via `winget` podem pedir elevação ou abrir uma janela própria do instalador; se isso acontecer, o agente reporta o resultado do jeito que vier.
+- `pesquisar_web` usa o Bing RSS (gratuito, sem chave) e, como alternativa, o DuckDuckGo Instant Answer. Se você definir `TAVILY_API_KEY`, usa o Tavily primeiro. Resultados mudam conforme a internet do servidor.
+- `consultar_github` é somente leitura: dados do repositório, listar pasta, ler arquivo e listar issues abertas. Repositórios públicos funcionam sem chave; `GITHUB_TOKEN` opcional libera privados e aumenta o limite de requisições. O agente não cria issues, não faz push e não altera repositórios.
+
+## 5. Agente no PC (Windows)
+
+O pacote está em `dist/DFAgent-windows.zip` (gerado por `bash agent/build.sh`) e os mesmos arquivos ficam em `agent/`:
+
+| Arquivo | Para que serve |
+| --- | --- |
+| `DFAgent.exe` | Agente em si (Windows 64 bits, sem janela, sem dependências) |
+| `instalar.bat` / `instalar.ps1` | Instalador: copia, configura, cria atalhos e inicia |
+| `desinstalar.bat` / `desinstalar.ps1` | Remove agente, configuração, token e atalhos |
+| `LEIA-ME.txt` | Instruções curtas que também são copiadas para a pasta do agente |
+
+### Passo a passo no PC do Danilo
+
+1. Tenha em mãos o **endereço do servidor** (ex.: `https://df-agent-xxxx.onrender.com`) e o **`AGENT_TOKEN`** configurado no servidor. O token é diferente da senha do chat.
+2. Baixe o `DFAgent-windows.zip`, clique com o botão direito → **Extrair tudo** para uma pasta comum (não rode de dentro do zip).
+3. Abra a pasta extraída e clique duas vezes em **`instalar.bat`**.
+4. Informe o endereço do servidor. Informe o token do agente (não aparece na tela). Aceite a pasta de trabalho sugerida (`C:\Users\SEU_USUARIO\DFAgentWorkspace`) ou digite outra. Confirme que não é a raiz de uma unidade.
+5. Espere a mensagem **"DF Agent instalado e iniciado"**. O instalador mostra se o servidor respondeu em `/api/health`, se o processo iniciou e onde ficaram os atalhos.
+6. Abra o chat no navegador, faça login e confira no topo: **Agente online**. Se ainda estiver offline, espere alguns segundos e veja `%LOCALAPPDATA%\DFAgent\agent.log`.
+7. Teste no chat: *"Liste os arquivos da pasta de trabalho"*. Deve aparecer a lista (vazia ou com o que já existir).
+
+> Se o Windows mostrar o aviso azul do SmartScreen ("O Windows protegeu o seu PC"), clique em **Mais informações → Executar assim mesmo**. O executável não tem assinatura digital paga. O código-fonte está em `agent/` e pode ser recompilado com `bash agent/build.sh` (Go 1.22+). Alguns antivírus podem estranhar o comportamento de agente remoto; é um executável próprio, sem ofuscação.
+
+### O que o instalador faz
+
+- Copia `DFAgent.exe`, desinstaladores e `LEIA-ME.txt` para `%LOCALAPPDATA%\DFAgent`.
+- Grava `config.json` nessa pasta com URL, token, `agentId` (GUID; reaproveitado em reinstalações), pasta de trabalho, nome do PC e log. **O `config.json` contém o token; não compartilhe.**
+- Cria o atalho `DF Agent` na **Área de Trabalho** e na pasta **Inicializar** do Windows (`shell:startup`), que inicia o agente a cada login sem precisar de administrador.
+- Inicia o agente agora, em segundo plano. Clicar no atalho de novo não duplica: uma trava de instância única impede duas cópias na mesma sessão.
+- Não pede administrador. Não altera o registro nem instala serviços.
+
+Configuração gravada (exemplo):
+
+```json
+{
+  "servidorUrl": "https://df-agent-xxxx.onrender.com",
+  "token": "SEU_AGENT_TOKEN",
+  "agentId": "b0f5...-guid",
+  "pastaTrabalho": "C:\\Users\\Danilo\\DFAgentWorkspace",
+  "nome": "NOME-DO-PC",
+  "arquivoLog": "C:\\Users\\Danilo\\AppData\\Local\\DFAgent\\agent.log",
+  "tempoLimiteComandoSegundos": 120
+}
+```
+
+### Operação
+
+- **Status:** aparece no topo do chat (`Agente online` / `Agente offline`). O servidor considera o agente online se ele conversou nos últimos 55 segundos; o agente faz long-poll de 25 em 25 segundos.
+- **Log:** `%LOCALAPPDATA%\DFAgent\agent.log` (rotaciona para `agent.log.old` ao passar de 2 MB).
+- **Reconexão:** se a internet cair ou o servidor dormir, o agente tenta de novo sozinho (1 s até 30 s entre tentativas). No Render free, o primeiro acesso pode levar cerca de 1 minuto para acordar o serviço.
+- **Pastas e arquivos:** o agente só trabalha na pasta escolhida. Ele não apaga pastas (somente arquivos) e não segue links simbólicos. A pasta não é apagada ao desinstalar.
+- **Desinstalar:** abra `%LOCALAPPDATA%\DFAgent` e execute `desinstalar.bat`. Ele para o processo, remove os atalhos e a pasta do agente (incluindo o token). A pasta de trabalho permanece.
+- **Mover a pasta de trabalho:** rode o `instalar.bat` de novo e informe o novo caminho.
+
+### O que foi e o que não foi testado no agente
+
+- **Testado aqui:** compilação para Windows amd64 e Linux amd64; `go vet`; sintaxe dos scripts PowerShell com o parser do PowerShell 7; teste ponta a ponta do binário Linux contra o servidor real (arquivos, comando, bloqueio de `..` e de link simbólico, confirmação e falha); protocolo testado com agente simulado nos testes automatizados.
+- **Não testado aqui:** execução real do `instalar.bat` no Windows, criação de atalhos COM, início pela pasta Inicializar, PowerShell 5.1, `winget`/`choco`/UAC/SmartScreen e o comportamento do `DFAgent.exe` em si no Windows. Isso só pode ser validado no PC do Danilo (ou com o Freebuff Desktop conectado a ele).
+
+## 6. Colocar na nuvem
+
+Há duas opções. A **A** é a mais barata e simples para começar (sem cartão, sem servidor para administrar), mas depende do Turso para a memória não se perder no plano free do Render. A **B** é um VPS com Docker, volume próprio e HTTPS via Caddy; costuma ser gratuita ou muito barata em provedores com camada sempre grátis, mas pede cartão para verificação e mais passos manuais.
+
+### Opção A (recomendada): Render Free + Turso Free
+
+O Render free roda o Docker, dá HTTPS e não pede cartão. Porém o disco é apagado quando o serviço dorme (após 15 minutos sem tráfego) ou é reimplantado. Por isso o banco precisa ficar no **Turso**, que tem plano gratuito e fala SQLite/libSQL. O DF Agent já detecta `TURSO_DATABASE_URL` e usa o Turso automaticamente.
+
+1. **Crie o banco no Turso** (plano free, sem cartão):
+   - Pelo painel <https://turso.tech>: crie a conta, clique em **Create Database**, escolha um banco compatível com libSQL/SQLite (evite a opção experimental "Turso Database" se ela aparecer; o driver usado é o `@libsql/client`), região mais próxima e nome `df-agent`. Copie a **URL** (`libsql://...`) e crie um **token** de autenticação.
+   - Ou pela CLI (Linux/WSL):
+     ```bash
+     curl -sSfL https://get.tur.so/install.sh | bash
+     turso auth login
+     turso db create df-agent
+     turso db show df-agent --url
+     turso db tokens create df-agent
+     ```
+     Guarde a URL (`libsql://...`) e o token. Se a CLI perguntar validade do token, escolha uma validade longa ou sem expiração para uso pessoal.
+2. **Coloque o código no GitHub.** Crie um repositório (privado de preferência) e envie esta pasta. Se ainda não houver remoto:
+   ```bash
+   git remote add origin https://github.com/SEU_USUARIO/df-agent.git
+   git push -u origin HEAD:main
+   ```
+3. **Crie a conta no Render** em <https://render.com> (login pelo GitHub, sem cartão para o plano free).
+4. No painel do Render: **New → Blueprint** → selecione o repositório. O Render lê o `render.yaml` e pede os valores secretos:
+   - `APP_PASSWORD`: senha forte do chat (mínimo 8 caracteres).
+   - `AGENT_TOKEN`: token forte (mínimo 16 caracteres). **Guarde para usar no instalador do PC.**
+   - `LLM_API_KEY`: sua chave do OpenRouter (ou do provedor escolhido).
+   - `TURSO_DATABASE_URL`: a URL `libsql://...` do passo 1.
+   - `TURSO_AUTH_TOKEN`: o token do Turso do passo 1.
+   - Os demais valores já vêm prontos: `LLM_PROVIDER=openrouter`, `LLM_MODEL=openrouter/free`, `PORT=10000`, `TRUST_PROXY=1`, `NODE_ENV=production`.
+5. Clique em **Apply/Deploy** e espere o build. A URL pública fica no topo do serviço, no formato `https://df-agent-xxxx.onrender.com`.
+6. Abra a URL, faça login com `APP_PASSWORD` e confira o topo do chat. Teste `curl https://df-agent-xxxx.onrender.com/api/health`: deve devolver `{"ok":true,...}`.
+7. Instale o agente no PC usando a URL `https://...` e o `AGENT_TOKEN` do passo 4. Confira **Agente online** no chat.
+
+Se preferir criar o serviço à mão em vez do Blueprint: **New → Web Service → Docker → seu repositório**, plano Free, Dockerfile `Dockerfile`, Health Check Path `/api/health`, e cadastre as mesmas variáveis de ambiente acima.
+
+**Limitações do Render free:** o serviço dorme após 15 minutos sem tráfego e acorda em cerca de 1 minuto no próximo acesso (o agente tenta reconectar sozinho); pode ser reiniciado a qualquer momento; não tem disco persistente; não tem SSH. Com o Turso configurado, conversas, memórias, sessões e ações continuam salvos mesmo com sono, restart ou novo deploy. **Sem o Turso, tudo o que for criado no Render free se perde quando o serviço dorme ou é reimplantado** (o servidor avisa isso no log). O log do próprio Render mostra se o `TURSO_DATABASE_URL` foi reconhecido.
+
+Para atualizar o código: faça commit e `git push`; o Render reimplanta sozinho.
+
+### Opção B: VPS com Docker Compose + Caddy (HTTPS)
+
+Funciona em qualquer VPS Linux com Docker (Ubuntu 24.04, 1 GB de RAM já basta). Provedores com camada sempre grátis, como Oracle Cloud Always Free, costumam pedir cartão apenas para verificar identidade; outros cobram alguns dólares por mês. Você precisa de um domínio apontando para o IP da VPS para ter HTTPS.
+
+1. Crie a VPS, entre por SSH e instale Docker e Caddy:
+   ```bash
+   sudo apt update
+   sudo apt install -y git caddy
+   curl -fsSL https://get.docker.com | sudo sh
+   sudo usermod -aG docker $USER
+   # saia e entre de novo no SSH para o grupo valer
+   ```
+   Se o pacote `caddy` não existir na sua distribuição, use as instruções oficiais em <https://caddyserver.com/docs/install>.
+2. Abra as portas 22, 80 e 443 no firewall do provedor e, se usar UFW:
+   ```bash
+   sudo ufw allow 22/tcp
+   sudo ufw allow 80,443/tcp
+   sudo ufw enable
+   ```
+3. Clone o repositório e configure:
+   ```bash
+   git clone https://github.com/SEU_USUARIO/df-agent.git
+   cd df-agent
+   cp .env.example .env
+   nano .env
+   ```
+   Preencha `APP_PASSWORD`, `AGENT_TOKEN`, `LLM_PROVIDER`, `LLM_API_KEY`, `LLM_MODEL`. Deixe `TURSO_*` em branco (o banco fica no volume Docker). `PORT`, `DATA_DIR` e `TRUST_PROXY` são ajustados pelo `docker-compose.yml`.
+4. **Deploy** (o comando é `docker compose up -d --build`; o script só facilita):
+   ```bash
+   chmod +x deploy.sh
+   ./deploy.sh
+   ```
+   Confira: `curl http://127.0.0.1:3000/api/health`.
+5. Configure o HTTPS. Aponte o DNS do domínio (registro A/AAAA) para o IP da VPS. Edite `/etc/caddy/Caddyfile`:
+   ```caddyfile
+   seu-dominio.com {
+       reverse_proxy 127.0.0.1:3000
+   }
+   ```
+   Depois: `sudo systemctl reload caddy`. O Caddy emite e renova o certificado HTTPS sozinho. Teste `https://seu-dominio.com/api/health`.
+6. Instale o agente no PC com `https://seu-dominio.com` e o `AGENT_TOKEN`. As conversas e memórias ficam no volume `df-agent-data` e sobrevivem a `docker compose restart`, `docker compose up -d --build` e reinícios da VPS.
+7. Operação:
+   ```bash
+   docker compose logs -f df-agent     # logs
+   git pull && ./deploy.sh             # atualizar
+   docker compose down                 # parar (o volume de dados continua)
+   ```
+
+**Sem domínio/HTTPS:** não é recomendado para uso na internet, porque senha do chat e token do agente viajariam sem criptografia. Se ainda assim quiser testar, troque a porta no `docker-compose.yml` para `"3000:3000"`, libere a porta 3000 no firewall e use `http://IP_DA_VPS:3000`; migre para HTTPS antes de usar de verdade.
+
+### Qual escolher?
+
+- Quer o caminho com menos contas e sem cartão, aceitando que o serviço dorme e acorda em ~1 min? **Render + Turso.**
+- Quer algo sempre ligado, com volume próprio e controle total, e não se importa de ter cartão/domínio? **VPS com Docker Compose + Caddy.**
+
+Em qualquer uma das opções, quem cria as contas, gera as chaves e faz o deploy é o Danilo. O projeto não contém credenciais.
+
+## 7. Usar no dia a dia
+
+- **Entrar:** abra a URL, digite a senha (`APP_PASSWORD`). A sessão dura `SESSION_DAYS` dias (padrão 30). O botão **Sair** encerra a sessão no servidor.
+- **Conversas:** **Nova conversa** cria uma conversa; o título é gerado da primeira mensagem. O ícone de lixeira apaga a conversa depois de um diálogo de confirmação na própria interface. No celular, o menu lateral abre pelo botão ☰.
+- **Conversar:** digite e tecle Enter; Shift+Enter quebra linha. Enquanto o modelo trabalha, aparece a bolha com pontinhos. Mensagens ficam em Markdown (código, listas, links).
+- **Confirmar ações:** cards amarelos pedem confirmação. **Confirmar** executa no PC e mostra o resultado; **Recusar** cancela. Cards verdes/vermelhos/cinzas mostram ações executadas, que falharam ou recusadas.
+- **Memória:** menu **Memória** → veja os grupos, adicione uma memória manual (tipo + texto + Adicionar) ou apague com **Apagar**. O contador no menu lateral mostra o total.
+- **Status:** no topo, `Agente online/offline` e o provedor/modelo. Se o modelo estiver sem chave, aparece uma faixa vermelha e o campo de mensagem fica bloqueado; em modo demonstração, uma faixa amarela avisa.
+- **Exemplos de pedidos:**
+  - "Lembre que eu prefiro respostas curtas e diretas."
+  - "Liste os arquivos da pasta de trabalho."
+  - "Crie um arquivo `notas.md` com um resumo do que combinamos hoje."
+  - "Instale o Git no PC." (vai pedir confirmação)
+  - "Apague o arquivo `teste.txt`." (vai pedir confirmação)
+  - "Pesquise as novidades do Node.js 24 e me resuma."
+  - "Veja as issues abertas de `nodejs/node` no GitHub."
+  - "Rode `python --version` no PC."
+
+## 8. Segurança
+
+- **Use HTTPS** sempre que o servidor estiver exposto (Render já dá; no VPS, Caddy). Sem TLS, senha e token viajam em texto claro.
+- **`APP_PASSWORD` e `AGENT_TOKEN` fortes e diferentes.** Não use a senha do chat como token do agente. Guarde o token como uma senha: quem tiver o `AGENT_TOKEN` consegue se passar pelo agente e receber comandos.
+- **Não faça commit do `.env`.** O `.gitignore` já ignora `.env` e bancos locais. O `config.json` do agente (com token) fica só no PC, em `%LOCALAPPDATA%\DFAgent`.
+- **Exposição na internet:** o login tem bloqueio após 8 tentativas erradas por IP, cookie `HttpOnly`/`SameSite=Lax`/`Secure` atrás de HTTPS, checagem de `Origin` em requisições que mudam estado e limites de tamanho. Ainda assim, é um app pessoal de um único usuário; não há segundo fator nem recuperação de senha. Se quiser endurecer, coloque o Render/VPS atrás de Cloudflare Access ou de uma VPN (Tailscale) e não exponha o chat publicamente.
+- **Privilégio mínimo:** rode o agente como usuário comum. Ele não eleva privilégios nem instala serviços. Se precisar de algo administrativo, faça manualmente.
+- **Revisão humana:** ações marcadas como destrutivas sempre dependem do clique em **Confirmar**. O classificador de comandos é heurístico; revise o que o assistente propõe e use apenas em máquinas/sistemas seus ou autorizados.
+- **Chaves do modelo e do GitHub:** ficam só nas variáveis de ambiente do servidor; nunca são enviadas ao navegador (a API `/api/sessao` devolve apenas provedor, modelo e se está configurado).
+- **Conteúdo do modelo:** os filtros e limites são do provedor; o DF Agent não tenta desativá-los. O prompt do sistema orienta o modelo a recusar ataques a terceiros e a aceitar trabalho legítimo de desenvolvimento e segurança no ambiente do Danilo.
+
+## 9. Estrutura do projeto
+
+```
+.
+├── src/
+│   ├── start.js          inicializa o servidor (lê .env e config)
+│   ├── config.js         variáveis de ambiente, provedores e padrões
+│   ├── server.js         HTTP, rotas da API, login, arquivos estáticos, agente
+│   ├── db.js             banco (SQLite local ou Turso/libSQL)
+│   ├── llm.js            camada de modelo (OpenAI compatível + mock)
+│   ├── prompts.js        prompt de sistema, memória e resumo
+│   ├── tools.js          definições das ferramentas, validação e risco
+│   ├── chat.js           laço de ferramentas, confirmação e resumo
+│   ├── agent-hub.js      long-poll e comando/resultado do agente
+│   ├── search.js         busca na web (Tavily, Bing RSS, DuckDuckGo)
+│   └── github.js         consultas somente leitura ao GitHub
+├── public/
+│   ├── index.html        página única (login, chat, memória)
+│   ├── estilos.css       estilos responsivos
+│   ├── app.js            lógica da interface
+│   ├── markdown.js       Markdown seguro contra XSS
+│   └── favicon.svg
+├── agent/
+│   ├── main.go           agente: configuração, log, poll, reconexão
+│   ├── executor.go       ferramentas, pasta restrita, risco de caminho
+│   ├── shell_windows.go  PowerShell sem janela (Windows)
+│   ├── shell_unix.go     /bin/sh (testes em Linux/macOS)
+│   ├── instancia_*.go    instância única (mutex no Windows)
+│   ├── instalar.bat/.ps1 instalador do Windows
+│   ├── desinstalar.bat/.ps1
+│   ├── LEIA-ME.txt       instruções do pacote
+│   ├── build.sh          compila e monta o zip
+│   └── DFAgent.exe       executável Windows 64 bits já compilado
+├── tests/
+│   ├── api.test.js       autenticação, chat, memória, resumo, erros
+│   ├── agente.test.js    ferramentas, confirmação, protocolo simulado
+│   ├── libsql.test.js    backend libSQL/Turso (arquivo local)
+│   ├── unidades.test.js  Markdown, risco e validação
+│   ├── e2e-agente-real.mjs teste com o agente real em Linux
+│   └── helpers.js        servidor falso de modelo, cliente, agente simulado
+├── Dockerfile
+├── docker-compose.yml
+├── render.yaml
+├── deploy.sh
+├── .env.example
+├── README.md
+└── RELATORIO.md
+```
+
+## 10. Problemas comuns
+
+| Sintoma | O que fazer |
+| --- | --- |
+| Faixa "Modelo sem chave" e campo bloqueado | Defina `LLM_API_KEY` (e `LLM_MODEL`/`LLM_PROVIDER`) no `.env` ou nas variáveis do Render/VPS e reinicie/reimplante. |
+| Faixa "Modo demonstração" | `LLM_PROVIDER=mock` está ativo. Troque por `openrouter`, `groq` ou `gemini` e informe a chave. |
+| `HTTP 401` do provedor | Chave errada, revogada ou sem permissão. Gere outra e atualize `LLM_API_KEY`. |
+| `HTTP 404` / modelo não encontrado | O ID em `LLM_MODEL` não existe mais na conta. Escolha outro modelo disponível. |
+| `HTTP 429` / limite atingido | Limite gratuito do provedor. Aguarde, troque de modelo/provedor ou reduza o uso de resumos (`SUMMARY_EVERY` maior). |
+| "Agente offline" no chat | Inicie o DF Agent no PC, confira URL e token no `config.json`, veja o `agent.log`. No Render free, abra o site e espere ~1 min para o serviço acordar. |
+| Instalador diz que o token é curto | Use o `AGENT_TOKEN` completo do servidor (mínimo 16 caracteres). |
+| Agente reinicia toda hora ou não conecta | Veja o fim de `%LOCALAPPDATA%\DFAgent\agent.log`. URL deve começar com `https://` (ou `http://` em teste local) e não ter barras extras no fim. |
+| Memória sumiu depois de um tempo no Render | Falta configurar `TURSO_DATABASE_URL` e `TURSO_AUTH_TOKEN`. Sem Turso, o disco do Render free é apagado quando o serviço dorme. |
+| Primeiro acesso ao Render demora ~1 min | Normal no plano free: o serviço estava dormindo e acordou. |
+| Download do `DFAgent.exe` bloqueado pelo Windows | SmartScreen por falta de assinatura: **Mais informações → Executar assim mesmo**. |
+| `winget` não encontrado / instalação falhou | O Windows pode não ter o App Installer ou o pacote pediu elevação. Instale o App Installer pela Microsoft Store ou instale o programa manualmente; depois tente de novo. |
+| "Não consegui falar com o servidor" no navegador | Verifique se o serviço está de pé (`/api/health`), se a URL está certa e se o deploy terminou. |
+| Sessão expira toda hora | O cookie `Secure` só funciona em HTTPS; se estiver testando em HTTP local, não use `TRUST_PROXY=1`.
+| `Origem não permitida` ao entrar atrás de um túnel/preview que troca o `Host` | Defina `PUBLIC_ORIGIN` com a URL pública (ex.: `PUBLIC_ORIGIN=https://seu-preview.exemplo.com`) e reinicie. No Render e no Caddy com domínio próprio não é necessário. |
+
+## 11. O que falta e o que depende do Danilo
+
+O DF Agent está construído e testado localmente. Para ele ficar online e executando no PC, o Danilo precisa:
+
+1. **Decidir o provedor/modelo** e fornecer a chave (recomendado: OpenRouter Free, `LLM_API_KEY`; alternativas: Groq ou Gemini).
+2. **Escolher a hospedagem:** Render Free + Turso Free (recomendado para começar, sem cartão) **ou** uma VPS com Docker Compose + Caddy (pede cartão e, para HTTPS, um domínio).
+3. **Criar as contas necessárias:** GitHub (para o repositório), Render e Turso (ou VPS + domínio). Nenhuma credencial está incluída no projeto.
+4. **Definir `APP_PASSWORD` e `AGENT_TOKEN`** e cadastrá-los nas variáveis do servidor. Guardar o `AGENT_TOKEN` para o instalador.
+5. **Fazer o deploy** seguindo a seção 6 e abrir o chat uma vez.
+6. **Rodar o `instalar.bat` no PC Windows** com a URL pública e o `AGENT_TOKEN`, e confirmar que aparece **Agente online**. Essa etapa não pôde ser testada daqui.
+7. **Testar de verdade:** conversar com o modelo real, pedir uma ação segura (listar arquivos), uma que exija confirmação (apagar um arquivo de teste) e conferir a tela Memória.
+
+Detalhes de testes, limitações e pendências estão em [RELATORIO.md](RELATORIO.md).

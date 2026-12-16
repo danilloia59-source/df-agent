@@ -1,0 +1,35 @@
+# DF Agent - Blueprint do Render (plano free, sem cartao)
+# No painel do Render: New > Blueprint > conecte o repositorio do GitHub.
+# O Render vai pedir os valores marcados com sync: false.
+# Para memoria permanente no plano free, preencha TURSO_DATABASE_URL e
+# TURSO_AUTH_TOKEN (veja o README). Sem Turso, os dados somem quando o
+# servico dorme ou e reimplantado.
+services:
+  - type: web
+    name: df-agent
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "10000"
+      - key: TRUST_PROXY
+        value: "1"
+      - key: APP_PASSWORD
+        sync: false
+      - key: AGENT_TOKEN
+        sync: false
+      - key: LLM_PROVIDER
+        value: openrouter
+      - key: LLM_MODEL
+        value: openrouter/free
+      - key: LLM_API_KEY
+        sync: false
+      - key: TURSO_DATABASE_URL
+        sync: false
+      - key: TURSO_AUTH_TOKEN
+        sync: false

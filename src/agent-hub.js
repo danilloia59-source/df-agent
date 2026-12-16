@@ -1,0 +1,191 @@
+import { randomUUID } from 'node:crypto';
+
+const ESPERA_POLL_MS = 25_000;
+const JANELA_ONLINE_MS = 55_000;
+const LIMITE_SAIDA = 60_000;
+
+export class AgenteOfflineError extends Error {
+  constructor(mensagem = 'O agente do PC está offline. Inicie o DF Agent no Windows e tente de novo.') {
+    super(mensagem);
+    this.name = 'AgenteOfflineError';
+    this.codigo = 'AGENTE_OFFLINE';
+  }
+}
+
+export class AgenteTimeoutError extends Error {
+  constructor(mensagem = 'O agente do PC não respondeu a tempo.') {
+    super(mensagem);
+    this.name = 'AgenteTimeoutError';
+    this.codigo = 'AGENTE_TIMEOUT';
+  }
+}
+
+function limitarTexto(valor, max) {
+  const texto = String(valor ?? '');
+  if (texto.length <= max) return texto;
+  return `${texto.slice(0, max)}\n\n[texto cortado em ${max} caracteres]`;
+}
+
+function agenteIdValido(id) {
+  return typeof id === 'string' && /^[A-Za-z0-9_.:-]{3,80}$/.test(id);
+}
+
+function textoCurto(valor, max = 160) {
+  return typeof valor === 'string' ? valor.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max) : '';
+}
+
+/**
+ * Hub de agentes: o agente no PC faz long-poll em /api/agente/poll.
+ * O servidor enfileira comandos e resolve a promessa quando o resultado chega.
+ */
+export function criarHubAgentes() {
+  const agentes = new Map();
+  const comandos = new Map();
+  let parado = false;
+
+  function tocarAgente(agentId, info = {}) {
+    let a = agentes.get(agentId);
+    if (!a) {
+      a = {
+        id: agentId,
+        hostname: '',
+        workspace: '',
+        versao: '',
+        so: '',
+        queue: [],
+        waiters: new Set(),
+        lastSeen: 0,
+        connectedAt: Date.now(),
+      };
+      agentes.set(agentId, a);
+    }
+    a.lastSeen = Date.now();
+    if (info && typeof info === 'object') {
+      if (info.hostname) a.hostname = textoCurto(info.hostname);
+      if (info.workspace) a.workspace = textoCurto(info.workspace, 300);
+      if (info.versao) a.versao = textoCurto(info.versao, 40);
+      if (info.so) a.so = textoCurto(info.so, 80);
+    }
+    return a;
+  }
+
+  function acordar(a) {
+    for (const finalizar of [...a.waiters]) finalizar();
+  }
+
+  function estaOnline() {
+    return Boolean(selecionarAgente());
+  }
+
+  function selecionarAgente(agentId = '') {
+    const agora = Date.now();
+    const online = [...agentes.values()].filter((a) => agora - a.lastSeen <= JANELA_ONLINE_MS && a.lastSeen > 0);
+    if (agentId) {
+      return online.find((a) => a.id === agentId) || null;
+    }
+    online.sort((x, y) => y.lastSeen - x.lastSeen);
+    return online[0] || null;
+  }
+
+  async function poll(agentId, info = {}) {
+    if (!agenteIdValido(agentId)) {
+      const erro = new Error('agentId inválido.');
+      erro.status = 400;
+      throw erro;
+    }
+    if (parado) return null;
+    const a = tocarAgente(agentId, info);
+    const limite = Date.now() + ESPERA_POLL_MS;
+    while (!parado) {
+      if (a.queue.length) return a.queue.shift();
+      const restante = limite - Date.now();
+      if (restante <= 0) return null;
+      await new Promise((resolve) => {
+        let finalizado = false;
+        const finalizar = () => {
+          if (finalizado) return;
+          finalizado = true;
+          clearTimeout(timer);
+          a.waiters.delete(finalizar);
+          resolve();
+        };
+        const timer = setTimeout(finalizar, restante);
+        a.waiters.add(finalizar);
+      });
+    }
+    return { tipo: 'parar' };
+  }
+
+  function enviarComando(ferramenta, argumentos, { agentId = '', timeoutMs = 120_000 } = {}) {
+    if (parado) return Promise.reject(new AgenteOfflineError('O servidor está encerrando.'));
+    const agente = selecionarAgente(agentId);
+    if (!agente) return Promise.reject(new AgenteOfflineError());
+    const id = randomUUID();
+    return new Promise((resolve, reject) => {
+      const comando = {
+        id,
+        agenteId: agente.id,
+        ferramenta,
+        argumentos: argumentos && typeof argumentos === 'object' ? argumentos : {},
+        aoResolver: null,
+      };
+      const timer = setTimeout(() => {
+        comandos.delete(id);
+        const indice = agente.queue.findIndex((c) => c.id === id);
+        if (indice >= 0) agente.queue.splice(indice, 1);
+        reject(new AgenteTimeoutError());
+      }, timeoutMs);
+      comando.aoResolver = (resultado) => {
+        clearTimeout(timer);
+        resolve(resultado);
+      };
+      comandos.set(id, comando);
+      agente.queue.push({ tipo: 'comando', id, ferramenta, argumentos: comando.argumentos });
+      acordar(agente);
+    });
+  }
+
+  function receberResultado(agentId, corpo = {}) {
+    if (!agenteIdValido(agentId)) return false;
+    const existente = agentes.get(agentId);
+    if (existente) existente.lastSeen = Date.now();
+    const id = typeof corpo?.id === 'string' ? corpo.id : '';
+    const comando = comandos.get(id);
+    if (!comando || comando.agenteId !== agentId) return false;
+    comandos.delete(id);
+    comando.aoResolver({
+      ok: corpo.ok === true,
+      saida: limitarTexto(corpo.saida ?? corpo.output ?? '', LIMITE_SAIDA),
+      erro: limitarTexto(corpo.erro ?? corpo.error ?? '', 4000),
+    });
+    return true;
+  }
+
+  function status() {
+    const agora = Date.now();
+    const agentesLista = [...agentes.values()]
+      .map((a) => ({
+        id: a.id,
+        hostname: a.hostname,
+        workspace: a.workspace,
+        versao: a.versao,
+        so: a.so,
+        online: agora - a.lastSeen <= JANELA_ONLINE_MS,
+        ultimoContatoEm: a.lastSeen,
+      }))
+      .sort((x, y) => y.ultimoContatoEm - x.ultimoContatoEm);
+    const online = agentesLista.filter((a) => a.online);
+    return { online: online.length > 0, quantidade: online.length, agentes: agentesLista.slice(0, 10) };
+  }
+
+  function parar() {
+    parado = true;
+    for (const a of agentes.values()) acordar(a);
+    for (const [id, comando] of comandos) {
+      comandos.delete(id);
+      comando.aoResolver({ ok: false, saida: '', erro: 'Servidor encerrado.' });
+    }
+  }
+
+  return { poll, enviarComando, receberResultado, estaOnline, status, parar };
+}

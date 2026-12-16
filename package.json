@@ -1,0 +1,19 @@
+{
+  "name": "df-agent",
+  "version": "1.0.0",
+  "private": true,
+  "description": "DF Agent - assistente pessoal de IA na nuvem com agente de execucao para Windows",
+  "type": "module",
+  "main": "src/start.js",
+  "scripts": {
+    "start": "node src/start.js",
+    "test": "node --test --test-concurrency=1 tests/*.test.js",
+    "agent:build": "bash agent/build.sh"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "dependencies": {
+    "@libsql/client": "0.18.0"
+  }
+}

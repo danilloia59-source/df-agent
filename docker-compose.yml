@@ -1,0 +1,34 @@
+# DF Agent - VPS com Docker Compose
+# Uso: copie .env.example para .env, preencha e rode: docker compose up -d --build
+# O banco fica no volume df-agent-data (/data), entao memoria e conversas
+# sobrevivem a reinicios e atualizacoes do container.
+services:
+  df-agent:
+    build: .
+    image: df-agent:local
+    container_name: df-agent
+    restart: unless-stopped
+    ports:
+      # Escuta so no localhost. Coloque o Caddy (ou Nginx) na frente para HTTPS.
+      - "127.0.0.1:3000:3000"
+    env_file:
+      - .env
+    environment:
+      PORT: "3000"
+      DATA_DIR: /data
+      TRUST_PROXY: "1"
+    volumes:
+      - df-agent-data:/data
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 30s
+      timeout: 8s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  df-agent-data:

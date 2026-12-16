@@ -1,0 +1,344 @@
+import { randomUUID } from 'node:crypto';
+import {
+  DEFINICOES_FERRAMENTAS,
+  FERRAMENTAS_AGENTE,
+  avaliarRisco,
+  rotuloFerramenta,
+  validarArgumentos,
+} from './tools.js';
+import {
+  montarNotaFalhaAcao,
+  montarNotaInternaAcao,
+  montarPromptResumo,
+  montarPromptSistema,
+} from './prompts.js';
+import { pesquisarWeb } from './search.js';
+import { consultarGitHub } from './github.js';
+import { AgenteOfflineError } from './agent-hub.js';
+
+const MAX_PASSOS_FERRAMENTAS = 8;
+const MAX_HISTORICO = 30;
+const LIMITE_RESULTADO = 12_000;
+
+export class ErroConflito extends Error {
+  constructor(mensagem) {
+    super(mensagem);
+    this.name = 'ErroConflito';
+    this.status = 409;
+  }
+}
+
+export class ErroValidacao extends Error {
+  constructor(mensagem) {
+    super(mensagem);
+    this.name = 'ErroValidacao';
+    this.status = 400;
+  }
+}
+
+export class ErroNaoEncontrado extends Error {
+  constructor(mensagem = 'Registro não encontrado.') {
+    super(mensagem);
+    this.name = 'ErroNaoEncontrado';
+    this.status = 404;
+  }
+}
+
+function truncar(texto, max, aviso = true) {
+  const t = String(texto ?? '');
+  if (t.length <= max) return t;
+  return `${t.slice(0, max)}${aviso ? `\n\n[texto cortado em ${max} caracteres]` : ''}`;
+}
+
+function extrairArgs(toolCall) {
+  const bruto = typeof toolCall.arguments === 'string' ? toolCall.arguments.trim() : '';
+  if (!bruto) return {};
+  let parsed;
+  try {
+    parsed = JSON.parse(bruto);
+  } catch {
+    throw new Error('Os argumentos da ferramenta não são um JSON válido.');
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Os argumentos da ferramenta precisam ser um objeto JSON.');
+  }
+  return parsed;
+}
+
+function gerarTitulo(texto) {
+  const limpo = String(texto || '')
+    .replace(/[#*`_>\[\]]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!limpo) return 'Nova conversa';
+  return limpo.length > 48 ? `${limpo.slice(0, 48).trimEnd()}…` : limpo;
+}
+
+export function criarMotorChat({ config, store, llm, hub, logger = console }) {
+  function historicoParaModelo(mensagens) {
+    return mensagens.slice(-MAX_HISTORICO).map((m) => ({
+      role: m.papel === 'assistant' ? 'assistant' : 'user',
+      content: truncar(m.conteudo, 8000, false),
+    }));
+  }
+
+  async function montarMensagensBase(conversaId) {
+    const [mensagens, memorias] = await Promise.all([store.listarMensagens(conversaId), store.listarMemorias()]);
+    return [
+      {
+        role: 'system',
+        content: montarPromptSistema({ memorias, modelo: llm.info.modelo }),
+      },
+      ...historicoParaModelo(mensagens),
+    ];
+  }
+
+  async function salvarResposta(conversaId, conteudo) {
+    const texto = String(conteudo || '').trim() || 'Certo.';
+    return store.adicionarMensagem(conversaId, 'assistant', texto);
+  }
+
+  async function executarFerramentaSegura(nome, args, { conversaId }) {
+    if (nome === 'salvar_memoria') {
+      const duplicada = await store.buscarMemoriaDuplicada(args.tipo, args.conteudo);
+      if (duplicada) {
+        await store.tocarMemoria(duplicada.id);
+        return `Memória já existente (${args.tipo}) atualizada: ${args.conteudo}`;
+      }
+      await store.adicionarMemoria({ tipo: args.tipo, conteudo: args.conteudo, origemConversaId: conversaId });
+      return `Memória salva como ${args.tipo}: ${args.conteudo}`;
+    }
+    if (nome === 'pesquisar_web') {
+      return pesquisarWeb(args.consulta, { tavilyApiKey: config.tavilyApiKey });
+    }
+    if (nome === 'consultar_github') {
+      return consultarGitHub(args, { token: config.githubToken });
+    }
+    if (FERRAMENTAS_AGENTE.has(nome)) {
+      if (!hub.estaOnline()) {
+        throw new AgenteOfflineError(
+          'O agente do PC está offline. Peça ao Danilo para iniciar o DF Agent no Windows e tente de novo quando aparecer "Agente online" no topo do chat.',
+        );
+      }
+      const timeoutMs = nome === 'instalar_pacote' ? config.tempoInstalacaoMs : config.tempoAgenteMs;
+      const resultado = await hub.enviarComando(nome, args, { timeoutMs });
+      if (!resultado.ok) {
+        throw new Error(resultado.erro || 'O agente no PC não conseguiu concluir a ação.');
+      }
+      return resultado.saida || '(ação concluída sem saída)';
+    }
+    throw new Error(`Ferramenta não permitida: ${nome}`);
+  }
+
+  async function turnoComModelo(conversaId, { notaInterna = null } = {}) {
+    const mensagens = await montarMensagensBase(conversaId);
+    if (notaInterna) mensagens.push({ role: 'user', content: notaInterna });
+
+    for (let passo = 0; passo < MAX_PASSOS_FERRAMENTAS; passo++) {
+      const resposta = await llm.chat({ messages: mensagens, tools: DEFINICOES_FERRAMENTAS });
+
+      if (!resposta.toolCalls || resposta.toolCalls.length === 0) {
+        const mensagem = await salvarResposta(conversaId, resposta.content);
+        await gerarResumoSeNecessario(conversaId);
+        return { mensagem, acaoPendente: null };
+      }
+
+      mensagens.push({
+        role: 'assistant',
+        content: resposta.content || '',
+        tool_calls: resposta.toolCalls.map((tc) => ({
+          id: tc.id,
+          type: 'function',
+          function: { name: tc.name, arguments: tc.arguments },
+        })),
+      });
+
+      let acaoPendente = null;
+
+      for (const tc of resposta.toolCalls) {
+        let args;
+        try {
+          args = validarArgumentos(tc.name, extrairArgs(tc));
+        } catch (erro) {
+          mensagens.push({ role: 'tool', tool_call_id: tc.id, content: `ERRO: ${erro.message}` });
+          continue;
+        }
+
+        const risco = avaliarRisco(tc.name, args);
+        if (risco.exigir) {
+          if (!hub.estaOnline()) {
+            mensagens.push({
+              role: 'tool',
+              tool_call_id: tc.id,
+              content:
+                'ERRO: o agente do PC está offline, então a ação não foi criada nem executada. Avise o Danilo para iniciar o DF Agent no Windows. Não diga que a ação está aguardando confirmação.',
+            });
+            continue;
+          }
+          acaoPendente = await store.criarAcao({
+            conversaId,
+            ferramenta: tc.name,
+            argumentos: args,
+            descricao: risco.descricao,
+            risco: risco.risco,
+            categoria: risco.categoria,
+          });
+          break;
+        }
+
+        try {
+          const resultado = await executarFerramentaSegura(tc.name, args, { conversaId });
+          mensagens.push({ role: 'tool', tool_call_id: tc.id, content: truncar(resultado, LIMITE_RESULTADO) });
+        } catch (erro) {
+          const texto = erro?.name === 'AgenteOfflineError' ? erro.message : erro?.message || 'falha desconhecida';
+          mensagens.push({ role: 'tool', tool_call_id: tc.id, content: `ERRO: ${texto}` });
+        }
+      }
+
+      if (acaoPendente) {
+        const conteudo =
+          (resposta.content || '').trim() ||
+          'Vou precisar da sua confirmação antes de continuar. Confira a ação abaixo e clique em **Confirmar** ou **Recusar**.';
+        const mensagem = await salvarResposta(conversaId, conteudo);
+        await gerarResumoSeNecessario(conversaId);
+        return { mensagem, acaoPendente };
+      }
+    }
+
+    const mensagem = await salvarResposta(
+      conversaId,
+      'Parei porque a tarefa precisou de passos demais sem chegar ao fim. Pode dividir o pedido em partes menores? Nada do que apareceu acima foi inventado; se alguma ação foi executada, ela já aconteceu de verdade.',
+    );
+    await gerarResumoSeNecessario(conversaId);
+    return { mensagem, acaoPendente: null };
+  }
+
+  async function gerarResumoSeNecessario(conversaId, { forcar = false } = {}) {
+    try {
+      const conversa = await store.obterConversa(conversaId);
+      if (!conversa) return null;
+      const total = await store.contarMensagens(conversaId);
+      const faltando = total - Number(conversa.resumida_ate || 0);
+      if (!forcar && (total < config.resumoACada || faltando < config.resumoACada)) return null;
+      if (!forcar) return await gerarResumo(conversaId, total);
+      return await gerarResumo(conversaId, total);
+    } catch (erro) {
+      logger.warn?.(`[resumo] falhou na conversa ${conversaId}: ${erro?.message || erro}`);
+      return null;
+    }
+  }
+
+  async function gerarResumo(conversaId, totalNoInicio) {
+    const mensagens = await store.listarMensagens(conversaId);
+    const transcricao = mensagens
+      .slice(-MAX_HISTORICO)
+      .map((m) => `${m.papel === 'user' ? 'Danilo' : 'DF Agent'}: ${truncar(m.conteudo, 1500, false)}`)
+      .join('\n\n');
+    if (transcricao.trim().length < 20) return null;
+    const resposta = await llm.chat({
+      messages: montarPromptResumo(transcricao),
+      tools: [],
+      temperature: 0.2,
+    });
+    const resumo = String(resposta.content || '').trim().slice(0, 2500);
+    if (!resumo) return null;
+    const memoria = await store.salvarResumoConversa(conversaId, resumo);
+    await store.definirResumidaAte(conversaId, totalNoInicio);
+    return memoria;
+  }
+
+  async function enviarMensagem(conversaId, conteudoBruto) {
+    const conversa = await store.obterConversa(conversaId);
+    if (!conversa) throw new ErroNaoEncontrado('Conversa não encontrada.');
+    const conteudo = String(conteudoBruto ?? '').trim();
+    if (!conteudo) throw new ErroValidacao('Escreva uma mensagem antes de enviar.');
+    if (conteudo.length > 8000) throw new ErroValidacao('Mensagem grande demais (limite de 8.000 caracteres).');
+
+    const totalAntes = await store.contarMensagens(conversaId);
+    if (totalAntes === 0) {
+      await store.atualizarTituloConversa(conversaId, gerarTitulo(conteudo));
+    }
+    const mensagemUsuario = await store.adicionarMensagem(conversaId, 'user', conteudo);
+    const resultado = await turnoComModelo(conversaId);
+    return { mensagemUsuario, ...resultado };
+  }
+
+  async function decidirAcao(acaoId, aprovar) {
+    if (typeof aprovar !== 'boolean') throw new ErroValidacao('Informe "aprovar": true ou false.');
+    const acao = await store.obterAcao(acaoId);
+    if (!acao) throw new ErroNaoEncontrado('Ação não encontrada.');
+    if (acao.status !== 'pendente') throw new ErroConflito('Esta ação já foi decidida.');
+
+    if (!aprovar) {
+      const ok = await store.recusarAcao(acaoId);
+      if (!ok) throw new ErroConflito('Esta ação já foi decidida.');
+      const atualizada = await store.obterAcao(acaoId);
+      const nota = montarNotaInternaAcao({ acao: atualizada, resultado: 'Ação recusada pelo Danilo.', aprovada: false });
+      try {
+        await turnoComModelo(acao.conversa_id, { notaInterna: nota });
+      } catch (erro) {
+        logger.warn?.(`[acao] falha ao continuar após recusa: ${erro?.message || erro}`);
+        await salvarResposta(acao.conversa_id, 'Tudo bem, não executei nada. Se quiser, posso tentar de outra forma.');
+      }
+      return { acao: await store.obterAcao(acaoId) };
+    }
+
+    if (!hub.estaOnline()) {
+      throw new AgenteOfflineError(
+        'O agente do PC está offline. A ação continua pendente. Inicie o DF Agent no Windows e clique em Confirmar de novo.',
+      );
+    }
+
+    let args = {};
+    try {
+      args = JSON.parse(acao.argumentos || '{}');
+    } catch {
+      args = {};
+    }
+
+    const iniciou = await store.iniciarAcao(acaoId);
+    if (!iniciou) throw new ErroConflito('Esta ação já foi decidida.');
+
+    let statusFinal = 'executada';
+    let resultadoTexto = '';
+    try {
+      const timeoutMs = acao.ferramenta === 'instalar_pacote' ? config.tempoInstalacaoMs : config.tempoAgenteMs;
+      const resultado = await hub.enviarComando(acao.ferramenta, args, { timeoutMs });
+      if (resultado.ok) {
+        statusFinal = 'executada';
+        resultadoTexto = resultado.saida || '(ação concluída sem saída)';
+      } else {
+        statusFinal = 'falhou';
+        resultadoTexto = resultado.erro || 'O agente no PC não conseguiu concluir a ação.';
+      }
+    } catch (erro) {
+      statusFinal = 'falhou';
+      resultadoTexto = erro?.message || 'Falha ao falar com o agente do PC.';
+    }
+
+    await store.concluirAcao(acaoId, statusFinal, truncar(resultadoTexto, 20_000));
+    const atualizada = await store.obterAcao(acaoId);
+    const nota =
+      statusFinal === 'executada'
+        ? montarNotaInternaAcao({ acao: atualizada, resultado: resultadoTexto, aprovada: true })
+        : montarNotaFalhaAcao({ acao: atualizada, erro: resultadoTexto });
+
+    try {
+      await turnoComModelo(acao.conversa_id, { notaInterna: nota });
+    } catch (erro) {
+      logger.warn?.(`[acao] falha ao continuar após execução: ${erro?.message || erro}`);
+      const fallback =
+        statusFinal === 'executada'
+          ? `A ação **${rotuloFerramenta(acao.ferramenta)}** foi executada, mas não consegui gerar a explicação com o modelo agora. Resultado:\n\n\`\`\`\n${truncar(resultadoTexto, 3000)}\n\`\`\``
+          : `A ação **${rotuloFerramenta(acao.ferramenta)}** falhou: ${truncar(resultadoTexto, 1500)}`;
+      await salvarResposta(acao.conversa_id, fallback);
+    }
+    return { acao: await store.obterAcao(acaoId) };
+  }
+
+  return {
+    enviarMensagem,
+    decidirAcao,
+    gerarResumoSeNecessario,
+  };
+}

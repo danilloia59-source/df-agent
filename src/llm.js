@@ -1,0 +1,297 @@
+import { randomUUID } from 'node:crypto';
+import { infoPublicaLLM } from './config.js';
+
+export class LLMError extends Error {
+  constructor(message, { status = 0, detalhe = '' } = {}) {
+    super(message);
+    this.name = 'LLMError';
+    this.status = status;
+    this.detalhe = detalhe;
+  }
+}
+
+function mensagemDeErroHttp(status, detalhe, provedor) {
+  const d = detalhe ? ` Detalhe do provedor: ${detalhe}` : '';
+  if (status === 401 || status === 403) {
+    return `O provedor ${provedor} recusou a chave do modelo (HTTP ${status}). Confira LLM_API_KEY e as permissões da chave.${d}`;
+  }
+  if (status === 404) {
+    return `Modelo não encontrado no provedor (HTTP 404). Confira LLM_MODEL.${d}`;
+  }
+  if (status === 402) {
+    return `O provedor informou falta de créditos (HTTP 402). Use um modelo gratuito ou adicione créditos.${d}`;
+  }
+  if (status === 429) {
+    return `Limite de uso do provedor atingido (HTTP 429). Aguarde alguns instantes, troque de modelo ou configure outro provedor.${d}`;
+  }
+  if (status === 400) {
+    return `O provedor recusou a requisição (HTTP 400).${d}`;
+  }
+  if (status >= 500) {
+    return `O provedor do modelo está com problema ou sobrecarregado (HTTP ${status}). Tente de novo em instantes.${d}`;
+  }
+  return `Erro do provedor do modelo (HTTP ${status}).${d}`;
+}
+
+function normalizarConteudo(conteudo) {
+  if (conteudo == null) return '';
+  if (typeof conteudo === 'string') return conteudo;
+  if (Array.isArray(conteudo)) {
+    return conteudo
+      .map((parte) => {
+        if (typeof parte === 'string') return parte;
+        if (parte && typeof parte.text === 'string') return parte.text;
+        return '';
+      })
+      .join('');
+  }
+  return String(conteudo);
+}
+
+function normalizarResposta(dados) {
+  const escolha = dados?.choices?.[0];
+  const msg = escolha?.message || {};
+  const chamadas = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
+  return {
+    content: normalizarConteudo(msg.content),
+    toolCalls: chamadas
+      .filter((c) => c?.function?.name)
+      .map((c) => {
+        let args = c.function.arguments;
+        if (typeof args !== 'string') args = JSON.stringify(args ?? {});
+        return { id: String(c.id || `call_${randomUUID()}`), name: String(c.function.name), arguments: args };
+      }),
+    modeloUsado: dados?.model || '',
+  };
+}
+
+function limparDetalhe(texto, apiKey) {
+  let t = String(texto || '').replace(/\s+/g, ' ').trim();
+  if (apiKey) t = t.split(apiKey).join('[chave]');
+  return t.slice(0, 400);
+}
+
+// ------------------------------------------------------------------ mock
+// Provedor de demonstração: não chama nenhum modelo. Serve para testar a
+// interface e o fluxo de ferramentas sem chave de API. A interface avisa
+// claramente que é modo demonstração.
+
+function chamadaFerramenta(nome, args, contador = 1) {
+  return {
+    content: '',
+    toolCalls: [
+      {
+        id: `mock_${Date.now()}_${contador}`,
+        name: nome,
+        arguments: JSON.stringify(args),
+      },
+    ],
+    modeloUsado: 'df-agent-demo',
+  };
+}
+
+function textoMock(content) {
+  return { content, toolCalls: [], modeloUsado: 'df-agent-demo' };
+}
+
+async function mockChat({ messages }) {
+  const ultima = messages[messages.length - 1];
+  if (!ultima) return textoMock('Olá! Sou o DF Agent em modo demonstração.');
+
+  if (ultima.role === 'tool') {
+    const saida = String(ultima.content || '');
+    if (/aguardando confirmação/i.test(saida)) {
+      return textoMock(
+        'Deixei essa ação aguardando a sua confirmação. Confira o card logo abaixo e clique em **Confirmar** ou **Recusar**.',
+      );
+    }
+    if (/^ERRO/i.test(saida)) {
+      return textoMock(`Não consegui concluir a ação.\n\n${saida.slice(0, 1200)}`);
+    }
+    return textoMock(`Ação concluída. Resultado:\n\n\`\`\`\n${saida.slice(0, 1500) || '(sem saída)'}\n\`\`\``);
+  }
+
+  if (ultima.role !== 'user') return textoMock('Certo.');
+  const texto = String(ultima.content || '').trim();
+
+  // Pedido de resumo automático
+  if (/^Resuma a conversa abaixo/i.test(texto)) {
+    return textoMock(
+      '- O Danilo conversou com o DF Agent no modo demonstração.\n- Nenhuma informação durável foi extraída automaticamente neste modo.\n- Configure uma chave de modelo real para resumos inteligentes.',
+    );
+  }
+
+  // Nota interna depois de confirmar/recusar ação
+  if (/^\[Evento interno do sistema/i.test(texto)) {
+    if (/Status: recusada/i.test(texto)) return textoMock('Tudo bem, não executei nada. Se quiser, posso tentar de outra forma.');
+    if (/Status: falhou/i.test(texto)) {
+      const erro = (texto.match(/Erro: ([\s\S]*)$/) || [])[1] || 'erro desconhecido';
+      return textoMock(`A ação falhou: ${erro.slice(0, 800)}`);
+    }
+    const resultado = (texto.match(/Resultado: ([\s\S]*?)\n\nResponda/) || [])[1] || '';
+    return textoMock(`Ação executada. Resultado:\n\n\`\`\`\n${resultado.slice(0, 1500) || '(sem saída)'}\n\`\`\``);
+  }
+
+  // Lembrar fato / preferência / decisão
+  const mMemoria = texto.match(/^(?:lembre(?:-se)?|lembra|memorize|guarde)\s+(?:que\s+|isto:\s*|isso:\s*)?(.+)$/is);
+  if (mMemoria && mMemoria[1].trim().length > 2) {
+    const conteudo = mMemoria[1].trim().slice(0, 1500);
+    const tipo = /\b(prefiro|prefere|gosto|não gosto|nao gosto|quero que)\b/i.test(conteudo)
+      ? 'preferencia'
+      : /\b(decidi|decidimos|vou usar|ficou combinado)\b/i.test(conteudo)
+        ? 'decisao'
+        : 'fato';
+    return chamadaFerramenta('salvar_memoria', { tipo, conteudo });
+  }
+
+  // Listar arquivos
+  if (/\b(liste|listar|mostre|mostrar|ver)\b[^.!?]*\barquivos?\b/i.test(texto)) {
+    const m = texto.match(/\b(?:na|da|em)\s+(?:pasta|diret[oó]rio)\s+["'`]?([^\s"'`]+)/i);
+    return chamadaFerramenta('listar_arquivos', { caminho: m ? m[1] : '.' });
+  }
+
+  // Apagar arquivo (vai pedir confirmação)
+  const mApagar = texto.match(/\b(?:apague|apagar|exclua|excluir|delete|deletar)\s+(?:o\s+)?arquivo\s+["'`]?([^\s"'`]+)/i);
+  if (mApagar) {
+    return chamadaFerramenta('apagar_arquivo', { caminho: mApagar[1] });
+  }
+
+  // Criar arquivo
+  const mCriar = texto.match(
+    /\b(?:crie|criar|escreva|escrever)\s+(?:o\s+)?arquivo\s+["'`]?([^\s"'`]+)\s+(?:com|conte[uú]do)\s+["'`]?(.+?)[`"']?$/is,
+  );
+  if (mCriar) {
+    return chamadaFerramenta('escrever_arquivo', { caminho: mCriar[1], conteudo: mCriar[2].trim() });
+  }
+
+  // Ler arquivo
+  const mLer = texto.match(/\b(?:leia|ler|mostre|mostrar)\s+(?:o\s+)?arquivo\s+["'`]?([^\s"'`]+)/i);
+  if (mLer) {
+    return chamadaFerramenta('ler_arquivo', { caminho: mLer[1] });
+  }
+
+  if (/^(oi|olá|ola|bom dia|boa tarde|boa noite)\b/i.test(texto)) {
+    return textoMock(
+      'Olá, Danilo! Estou em **modo demonstração**, sem um modelo de IA real conectado. Mesmo assim, dá para testar a interface e algumas ferramentas:\n\n- "lembre que eu prefiro respostas curtas"\n- "liste os arquivos"\n- "crie o arquivo teste.txt com olá mundo"\n- "apague o arquivo teste.txt"\n\nPara conversar de verdade, configure `LLM_API_KEY` no servidor.',
+    );
+  }
+
+  return textoMock(
+    'Estou em **modo demonstração** (sem modelo real configurado). Não consigo conversar de verdade ainda.\n\nPara ativar o cérebro, defina `LLM_API_KEY` (e, se quiser, `LLM_MODEL`) no arquivo `.env` ou nas variáveis do servidor. Enquanto isso, posso testar:\n\n- "lembre que eu prefiro respostas curtas"\n- "liste os arquivos"\n- "crie o arquivo teste.txt com olá mundo"\n- "apague o arquivo teste.txt"',
+  );
+}
+
+// ------------------------------------------------------------ provedores
+export function criarLLM(config) {
+  const llm = config.llm;
+  const info = infoPublicaLLM(config);
+
+  async function chamarOpenAICompativel(payload, { timeoutMs, maxTentativas = 2 } = {}) {
+    if (!info.configurado) {
+      throw new LLMError(
+        'O modelo de IA ainda não está configurado no servidor. Defina LLM_API_KEY (e LLM_MODEL, se necessário) e reinicie.',
+      );
+    }
+    const url = `${llm.baseUrl}/chat/completions`;
+    const headers = { 'Content-Type': 'application/json' };
+    if (llm.apiKey) headers.Authorization = `Bearer ${llm.apiKey}`;
+    if (llm.provedor === 'openrouter') {
+      headers['HTTP-Referer'] = llm.appUrl || 'https://df-agent.local';
+      headers['X-Title'] = 'DF Agent';
+    }
+
+    let ultimoErro = null;
+    for (let tentativa = 0; tentativa < maxTentativas; tentativa++) {
+      const controle = new AbortController();
+      const timer = setTimeout(() => controle.abort(), timeoutMs || llm.timeoutMs);
+      let resposta;
+      try {
+        resposta = await fetch(url, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(payload),
+          signal: controle.signal,
+        });
+      } catch (erro) {
+        clearTimeout(timer);
+        const foiTimeout = erro?.name === 'AbortError';
+        const msg = foiTimeout
+          ? 'O provedor do modelo demorou demais para responder. Tente de novo ou use um modelo mais rápido.'
+          : 'Não consegui falar com o provedor do modelo. Verifique a conexão do servidor com a internet.';
+        ultimoErro = new LLMError(msg);
+        if (!foiTimeout && tentativa + 1 < maxTentativas) {
+          await new Promise((r) => setTimeout(r, 800));
+          continue;
+        }
+        throw ultimoErro;
+      }
+
+      let corpoTexto = '';
+      try {
+        corpoTexto = await resposta.text();
+      } catch {
+        corpoTexto = '';
+      }
+      clearTimeout(timer);
+
+      if (resposta.ok) {
+        let dados;
+        try {
+          dados = JSON.parse(corpoTexto);
+        } catch {
+          throw new LLMError('O provedor do modelo devolveu uma resposta inválida (não é JSON).');
+        }
+        if (!Array.isArray(dados?.choices) || !dados.choices.length) {
+          const detalhe = limparDetalhe(dados?.error?.message || corpoTexto, llm.apiKey);
+          throw new LLMError(`O provedor do modelo não devolveu resposta.${detalhe ? ` Detalhe: ${detalhe}` : ''}`);
+        }
+        return normalizarResposta(dados);
+      }
+
+      let detalhe = '';
+      try {
+        const json = JSON.parse(corpoTexto);
+        detalhe = json?.error?.message || json?.message || json?.detail || corpoTexto;
+      } catch {
+        detalhe = corpoTexto;
+      }
+      detalhe = limparDetalhe(detalhe, llm.apiKey);
+
+      const transitorio = [429, 500, 502, 503, 504].includes(resposta.status);
+      ultimoErro = new LLMError(mensagemDeErroHttp(resposta.status, detalhe, llm.provedorNome), {
+        status: resposta.status,
+        detalhe,
+      });
+      if (transitorio && tentativa + 1 < maxTentativas) {
+        const espera = resposta.status === 429 ? 2500 : 1000;
+        await new Promise((r) => setTimeout(r, espera));
+        continue;
+      }
+      throw ultimoErro;
+    }
+    throw ultimoErro || new LLMError('Falha desconhecida ao chamar o modelo.');
+  }
+
+  async function chat({ messages, tools = [], temperature = 0.4, timeoutMs, maxTokens } = {}) {
+    if (llm.provedor === 'mock') {
+      return mockChat({ messages, tools });
+    }
+    const payload = {
+      model: llm.modelo,
+      messages,
+      stream: false,
+    };
+    if (Number.isFinite(temperature)) payload.temperature = temperature;
+    if (tools.length) {
+      payload.tools = tools;
+      payload.tool_choice = 'auto';
+    }
+    if (Number.isFinite(maxTokens)) payload.max_tokens = maxTokens;
+    return chamarOpenAICompativel(payload, { timeoutMs });
+  }
+
+  return {
+    info,
+    chat,
+  };
+}
