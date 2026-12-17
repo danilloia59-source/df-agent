@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { infoPublicaLLM } from './config.js';
+import { infoPublicaLLM, opcoesRuntimeLLM } from './config.js';
 
 export class LLMError extends Error {
   constructor(message, { status = 0, detalhe = '' } = {}) {
@@ -192,29 +192,95 @@ async function mockChat({ messages }) {
   );
 }
 
+// Traduz a falha do provedor para uma frase curta e simples (sem detalhe técnico).
+function motivoSimples(erro) {
+  const status = Number(erro?.status || 0);
+  if (status === 429) return 'limite de uso atingido';
+  if (status === 401 || status === 403) return 'chave recusada pelo provedor';
+  if (status === 402) return 'sem créditos no provedor';
+  if (status === 404) return 'modelo não encontrado no provedor';
+  if (status >= 500) return 'provedor com problema ou sobrecarregado';
+  const msg = String(erro?.message || '');
+  if (/demorou demais/i.test(msg)) return 'o provedor demorou demais para responder';
+  if (/não consegui falar/i.test(msg)) return 'sem conexão com o provedor';
+  return 'erro no provedor';
+}
+
 // ------------------------------------------------------------ provedores
-export function criarLLM(config) {
+export function criarLLM(config, { store = null } = {}) {
   const llm = config.llm;
   const info = infoPublicaLLM(config);
+  // Preset escolhido no seletor do site (salvo no banco em "ajustes").
+  // undefined = ainda não lido do banco; '' = usar o padrão das variáveis.
+  let selecionadoId;
 
-  async function chamarOpenAICompativel(payload, { timeoutMs, maxTentativas = 2 } = {}) {
-    if (!info.configurado) {
+  async function lerSelecionado() {
+    if (selecionadoId !== undefined) return selecionadoId;
+    try {
+      const linha = store ? await store.obterAjuste('modelo_preset') : null;
+      selecionadoId = linha?.valor || '';
+    } catch {
+      selecionadoId = '';
+    }
+    return selecionadoId;
+  }
+
+  async function infoAtual() {
+    return infoPublicaLLM(config, await lerSelecionado());
+  }
+
+  // Escolhe um preset disponível e salva no banco. Vale para as próximas mensagens.
+  async function definirModelo(id) {
+    const alvo = String(id || '').trim();
+    const base = infoPublicaLLM(config, '');
+    if (llm.modoSimulado) {
+      if (alvo !== 'mock') {
+        const erro = new Error('No modo demonstração não existe outro modelo para escolher.');
+        erro.status = 400;
+        throw erro;
+      }
+      selecionadoId = '';
+      return infoAtual();
+    }
+    if (alvo === 'personalizado') {
+      selecionadoId = '';
+      if (store) await store.definirAjuste('modelo_preset', '');
+      return infoAtual();
+    }
+    const preset = base.presets.find((p) => p.id === alvo);
+    if (!preset) {
+      const erro = new Error('Modelo desconhecido. Escolha uma das opções do seletor.');
+      erro.status = 400;
+      throw erro;
+    }
+    if (!preset.disponivel) {
+      const erro = new Error(`${preset.nome} não está disponível no servidor: ${preset.motivo || 'falta configuração'}.`);
+      erro.status = 400;
+      throw erro;
+    }
+    selecionadoId = preset.id;
+    if (store) await store.definirAjuste('modelo_preset', preset.id);
+    return infoAtual();
+  }
+
+  async function chamarOpenAICompativel(op, payload, { timeoutMs, maxTentativas = 2 } = {}) {
+    if (!op.baseUrl || !op.modelo) {
       throw new LLMError(
         'O modelo de IA ainda não está configurado no servidor. Defina LLM_API_KEY (e LLM_MODEL, se necessário) e reinicie.',
       );
     }
-    const url = `${llm.baseUrl}/chat/completions`;
+    const url = `${op.baseUrl}/chat/completions`;
     const headers = { 'Content-Type': 'application/json' };
-    if (llm.apiKey) headers.Authorization = `Bearer ${llm.apiKey}`;
-    if (llm.provedor === 'openrouter') {
-      headers['HTTP-Referer'] = llm.appUrl || 'https://df-agent.local';
+    if (op.apiKey) headers.Authorization = `Bearer ${op.apiKey}`;
+    if (op.provedor === 'openrouter') {
+      headers['HTTP-Referer'] = op.appUrl || llm.appUrl || 'https://df-agent.local';
       headers['X-Title'] = 'DF Agent';
     }
 
     let ultimoErro = null;
     for (let tentativa = 0; tentativa < maxTentativas; tentativa++) {
       const controle = new AbortController();
-      const timer = setTimeout(() => controle.abort(), timeoutMs || llm.timeoutMs);
+      const timer = setTimeout(() => controle.abort(), timeoutMs || op.timeoutMs || llm.timeoutMs);
       let resposta;
       try {
         resposta = await fetch(url, {
@@ -253,7 +319,7 @@ export function criarLLM(config) {
           throw new LLMError('O provedor do modelo devolveu uma resposta inválida (não é JSON).');
         }
         if (!Array.isArray(dados?.choices) || !dados.choices.length) {
-          const detalhe = limparDetalhe(dados?.error?.message || corpoTexto, llm.apiKey);
+          const detalhe = limparDetalhe(dados?.error?.message || corpoTexto, op.apiKey);
           throw new LLMError(`O provedor do modelo não devolveu resposta.${detalhe ? ` Detalhe: ${detalhe}` : ''}`);
         }
         return normalizarResposta(dados);
@@ -266,10 +332,10 @@ export function criarLLM(config) {
       } catch {
         detalhe = corpoTexto;
       }
-      detalhe = limparDetalhe(detalhe, llm.apiKey);
+      detalhe = limparDetalhe(detalhe, op.apiKey);
 
       const transitorio = [429, 500, 502, 503, 504].includes(resposta.status);
-      ultimoErro = new LLMError(mensagemDeErroHttp(resposta.status, detalhe, llm.provedorNome), {
+      ultimoErro = new LLMError(mensagemDeErroHttp(resposta.status, detalhe, op.provedorNome), {
         status: resposta.status,
         detalhe,
       });
@@ -284,26 +350,59 @@ export function criarLLM(config) {
   }
 
   async function chat({ messages, tools = [], temperature = 0.4, timeoutMs, maxTokens } = {}) {
-    if (llm.provedor === 'mock') {
+    const { opcoes } = opcoesRuntimeLLM(config, await lerSelecionado());
+    if (opcoes.length === 1 && opcoes[0].mock) {
       return mockChat({ messages, tools });
     }
-    const payload = {
-      model: llm.modelo,
-      messages,
-      stream: false,
-    };
-    if (Number.isFinite(temperature)) payload.temperature = temperature;
-    if (tools.length) {
-      payload.tools = tools;
-      payload.tool_choice = 'auto';
+    let ultimoErro = null;
+    let ultimoNome = '';
+    for (let i = 0; i < opcoes.length; i++) {
+      const op = opcoes[i];
+      const payload = { model: op.modelo, messages, stream: false };
+      if (Number.isFinite(temperature)) payload.temperature = temperature;
+      if (tools.length) {
+        payload.tools = tools;
+        payload.tool_choice = 'auto';
+      }
+      const limiteTokens = Number.isFinite(maxTokens) ? maxTokens : op.maxTokens ?? llm.maxTokens;
+      if (Number.isFinite(limiteTokens)) payload.max_tokens = limiteTokens;
+      const ehUltimo = i === opcoes.length - 1;
+      try {
+        // Nos provedores de reserva, tenta uma vez para trocar rápido; o último
+        // mantém as duas tentativas para erros passageiros (429/5xx).
+        const resposta = await chamarOpenAICompativel(op, payload, { timeoutMs, maxTentativas: ehUltimo ? 2 : 1 });
+        const usado = { ...resposta, presetId: op.id, provedorNome: op.provedorNome, modelo: op.modelo };
+        if (i === 0) return usado;
+        return {
+          ...usado,
+          fallback: {
+            de: opcoes[0].nome,
+            para: op.nome,
+            motivo: motivoSimples(ultimoErro),
+          },
+        };
+      } catch (erro) {
+        if (erro?.name !== 'LLMError') throw erro;
+        ultimoErro = erro;
+        ultimoNome = op.nome;
+        if (ehUltimo) {
+          if (opcoes.length === 1) throw erro;
+          const nomes = opcoes.map((o) => o.nome).join(', ');
+          throw new LLMError(`Nenhum dos modelos disponíveis respondeu agora (${nomes}). Último erro (${ultimoNome}): ${erro.message}`, {
+            status: erro.status,
+            detalhe: erro.detalhe,
+          });
+        }
+      }
     }
-    const limiteTokens = Number.isFinite(maxTokens) ? maxTokens : llm.maxTokens;
-    if (Number.isFinite(limiteTokens)) payload.max_tokens = limiteTokens;
-    return chamarOpenAICompativel(payload, { timeoutMs });
+    throw ultimoErro || new LLMError('Falha desconhecida ao chamar o modelo.');
   }
 
   return {
     info,
     chat,
+    infoAtual,
+    definirModelo,
+    lerSelecionado,
   };
 }

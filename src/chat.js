@@ -20,6 +20,10 @@ import { limitarHistorico, podarResultadosAntigos } from './contexto.js';
 import { blocoParaModeloAnexo } from './anexos.js';
 import { montarResumoDaTarefa } from './resumoTarefa.js';
 
+function linhaAvisoFallback(f) {
+  return `> **Aviso:** o modelo escolhido (${f.de}) falhou agora (${f.motivo}). Usei o ${f.para} para continuar sem perder a conversa.`;
+}
+
 const LIMITE_RESULTADO = 12_000;
 const RESUMO_MAX_TOKENS = 600;
 const RESUMO_MAX_CHARS = 2500;
@@ -130,7 +134,8 @@ export function criarMotorChat({ config, store, llm, hub, logger = console }) {
       }
     }
 
-    let sistema = montarPromptSistema({ memorias, modelo: llm.info.modelo });
+    const infoAtual = llm.infoAtual ? await llm.infoAtual() : llm.info;
+    let sistema = montarPromptSistema({ memorias, modelo: infoAtual.modelo });
     if (omitidas > 0) {
       sistema += `\n\n## Histórico longo\nAs ${omitidas} mensagens mais antigas desta conversa não foram enviadas para caber no limite do provedor. O resumo da conversa e a memória persistente estão no bloco acima. Se o Danilo citar algo antigo que não está no contexto, diga em uma frase que não tem esse trecho e peça para ele lembrar.`;
     }
@@ -199,6 +204,7 @@ export function criarMotorChat({ config, store, llm, hub, logger = console }) {
 
     const passos = [...passosIniciais];
     const maxPassos = config.maxPassos;
+    let avisoFallback = null;
     for (let passo = 0; passo < maxPassos; passo++) {
       // Em tarefas longas, encurta resultados antigos para não estourar o contexto.
       const { mensagens: paraModelo } = podarResultadosAntigos(mensagens, { maxChars: config.contextoMaxChars });
@@ -208,9 +214,14 @@ export function criarMotorChat({ config, store, llm, hub, logger = console }) {
         maxTokens: config.llm.maxTokens,
       });
 
+      if (resposta.fallback) avisoFallback = resposta.fallback;
       if (!resposta.toolCalls || resposta.toolCalls.length === 0) {
         const resumo = montarResumoDaTarefa({ passos, maxPassos });
-        const mensagem = await salvarResposta(conversaId, resposta.content, resumo);
+        const textoResposta = resposta.content || '';
+        const conteudo = avisoFallback
+          ? `${linhaAvisoFallback(avisoFallback)}${textoResposta ? `\n\n${textoResposta}` : ''}`
+          : textoResposta;
+        const mensagem = await salvarResposta(conversaId, conteudo, resumo);
         await gerarResumoSeNecessario(conversaId);
         return { mensagem, acaoPendente: null };
       }
@@ -278,9 +289,9 @@ export function criarMotorChat({ config, store, llm, hub, logger = console }) {
 
       if (acaoPendente) {
         if (passoPendente) passos.push(passoPendente);
-        const conteudo =
-          (resposta.content || '').trim() ||
+        const base = (resposta.content || '').trim() ||
           'Vou precisar da sua confirmação antes de continuar. Confira a ação abaixo e clique em **Confirmar** ou **Recusar**.';
+        const conteudo = avisoFallback ? `${linhaAvisoFallback(avisoFallback)}\n\n${base}` : base;
         const resumo = montarResumoDaTarefa({ passos, maxPassos });
         const mensagem = await salvarResposta(conversaId, conteudo, resumo);
         await gerarResumoSeNecessario(conversaId);

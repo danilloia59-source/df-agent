@@ -88,6 +88,7 @@ const estado = {
   anexosLimites: null,
   decisao: { id: null, aprovar: null },
   avisoAcao: null,
+  trocandoModelo: false,
   pollTimer: null,
   pollEmAndamento: false,
 };
@@ -501,15 +502,33 @@ function renderizarListaModelos() {
   }
 }
 
-function escolherModelo(id) {
+async function escolherModelo(id) {
   const item = itensModelos().find((i) => i.id === id);
   if (!item) return;
   if (item.disponivel === false) {
     toast(`${item.nome}: ${item.motivo || 'modelo não disponível no provedor configurado'}`, 'erro');
     return;
   }
-  if (!item.ativo) {
-    toast('Para trocar de modelo, ajuste LLM_PRESET, LLM_PROVIDER, LLM_BASE_URL, LLM_MODEL e LLM_API_KEY no servidor e reinicie.', 'info');
+  if (item.ativo) {
+    fecharMenuModelos();
+    return;
+  }
+  if (estado.trocandoModelo) return;
+  estado.trocandoModelo = true;
+  try {
+    const dados = await api('/api/modelo', { metodo: 'POST', corpo: { id } });
+    estado.llm = dados.llm;
+    if (estado.autenticado) {
+      aplicarStatus();
+      toast(
+        `Modelo alterado para ${dados.llm.presetAtivo?.nome || dados.llm.modelo}. Vale para as próximas mensagens.`,
+        'ok',
+      );
+    }
+  } catch (erro) {
+    if (estado.autenticado) toast(erro.message || 'Não consegui trocar o modelo agora.', 'erro');
+  } finally {
+    estado.trocandoModelo = false;
   }
   fecharMenuModelos();
 }

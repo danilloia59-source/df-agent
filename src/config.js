@@ -124,13 +124,27 @@ function avaliarPreset(preset, llm) {
     if (!llm.apiKey) faltam.push('LLM_API_KEY');
     return { disponivel: false, motivo: `para usar por API, configure ${faltam.join(', ')}` };
   }
+  if (preset.id === 'groq-gpt-oss-120b') {
+    if (!llm.groq?.apiKey) {
+      return { disponivel: false, motivo: 'falta a chave GROQ_API_KEY no servidor (não é preciso colar no chat)' };
+    }
+    return { disponivel: true, motivo: '' };
+  }
+  if (preset.id === 'openrouter-free') {
+    if (!llm.openrouter?.apiKey) {
+      return { disponivel: false, motivo: 'falta a chave OPENROUTER_API_KEY no servidor (não é preciso colar no chat)' };
+    }
+    return { disponivel: true, motivo: '' };
+  }
   const mesmoModelo = llm.provedor === preset.provedor && llm.modelo === preset.api.modelo;
   if (!mesmoModelo) return { disponivel: false, motivo: MOTIVO_MODELO_INDISPONIVEL };
   if (!llm.configurado) return { disponivel: false, motivo: 'configure LLM_API_KEY para usar este modelo' };
   return { disponivel: true, motivo: '' };
 }
 
-function determinarPresetAtivo(llm) {
+// Preset que vale quando o Danilo não escolheu outro no seletor: o que vem das
+// variáveis do servidor (no Render de hoje, o Qwen sem filtro da Inferway).
+function presetPadrao(llm) {
   if (llm.modoSimulado) {
     return { id: 'mock', nome: 'Modo demonstração', disponivel: true, motivo: '' };
   }
@@ -147,6 +161,18 @@ function determinarPresetAtivo(llm) {
     disponivel: Boolean(llm.configurado),
     motivo: '',
   };
+}
+
+function determinarPresetAtivo(llm, selecionadoId = '') {
+  const padrao = presetPadrao(llm);
+  const escolhido = String(selecionadoId || '').trim();
+  if (escolhido && escolhido !== padrao.id) {
+    const preset = PRESETS_MODELO.find((p) => p.id === escolhido);
+    if (preset && avaliarPreset(preset, llm).disponivel) {
+      return { id: preset.id, nome: preset.nome, disponivel: true, motivo: '', selecionado: true };
+    }
+  }
+  return padrao;
 }
 
 function inteiroEnv(valor, padrao, { min = 1, max = Number.MAX_SAFE_INTEGER } = {}) {
@@ -256,6 +282,20 @@ export function carregarConfig(env = process.env) {
       presetSolicitado,
       configurado: provedor === 'mock' ? true : Boolean(modelo && baseUrl && chaveOk),
       modoSimulado: provedor === 'mock',
+      // Chaves e modelos dos outros provedores gratuitos que o seletor do site
+      // pode usar sem mexer no Render. Nunca vão para a interface.
+      groq: {
+        apiKey: String(env.GROQ_API_KEY || (provedor === 'groq' ? apiKey : '')).trim(),
+        modelo:
+          String(env.GROQ_MODEL || '').trim() || (provedor === 'groq' ? modelo : '') || PROVEDORES.groq.modeloPadrao,
+        baseUrl: (provedor === 'groq' ? baseUrl : String(env.GROQ_BASE_URL || PROVEDORES.groq.baseUrl)).trim().replace(/\/+$/, ''),
+      },
+      openrouter: {
+        apiKey: String(env.OPENROUTER_API_KEY || (provedor === 'openrouter' ? apiKey : '')).trim(),
+        modelo:
+          String(env.OPENROUTER_MODEL || '').trim() || (provedor === 'openrouter' ? modelo : '') || 'openrouter/free',
+        baseUrl: (provedor === 'openrouter' ? baseUrl : String(env.OPENROUTER_BASE_URL || PROVEDORES.openrouter.baseUrl)).trim().replace(/\/+$/, ''),
+      },
     },
   };
 
@@ -280,9 +320,10 @@ export function carregarConfig(env = process.env) {
   return config;
 }
 
-export function infoPublicaLLM(config) {
+export function infoPublicaLLM(config, selecionadoId = '') {
   const llm = config.llm;
-  const presetAtivo = determinarPresetAtivo(llm);
+  const padrao = presetPadrao(llm);
+  const presetAtivo = determinarPresetAtivo(llm, selecionadoId);
   const presets = PRESETS_MODELO.map((preset) => {
     const avaliacao = avaliarPreset(preset, llm);
     return {
@@ -293,16 +334,101 @@ export function infoPublicaLLM(config) {
       disponivel: avaliacao.disponivel,
       motivo: avaliacao.motivo,
       ativo: presetAtivo.id === preset.id,
+      padrao: padrao.id === preset.id,
       ...(preset.requisitos ? { requisitos: preset.requisitos } : {}),
     };
   });
+
+  // O topo do seletor mostra o provedor e o modelo que estão em uso agora.
+  let provedor = llm.provedor;
+  let provedorNome = llm.provedorNome;
+  let modelo = llm.modelo;
+  let configurado = llm.configurado;
+  if (!llm.modoSimulado) {
+    if (presetAtivo.id === 'groq-gpt-oss-120b') {
+      provedor = 'groq';
+      provedorNome = PROVEDORES.groq.nome;
+      modelo = llm.groq.modelo;
+      configurado = Boolean(llm.groq.apiKey);
+    } else if (presetAtivo.id === 'openrouter-free') {
+      provedor = 'openrouter';
+      provedorNome = PROVEDORES.openrouter.nome;
+      modelo = llm.openrouter.modelo;
+      configurado = Boolean(llm.openrouter.apiKey);
+    }
+  }
+
   return {
-    provedor: llm.provedor,
-    provedorNome: llm.provedorNome,
-    modelo: llm.modelo,
-    configurado: llm.configurado,
+    provedor,
+    provedorNome,
+    modelo,
+    configurado,
     modoSimulado: llm.modoSimulado,
     presetAtivo,
     presets,
+    selecionado: Boolean(presetAtivo.selecionado),
+    padrao: padrao.id,
   };
+}
+
+// Monta os provedores que o chat pode chamar: primeiro o escolhido (ou o
+// padrão das variáveis do servidor) e depois os outros disponíveis, na ordem
+// de fallback. Uso interno do servidor; contém chaves e não vai para o site.
+export function opcoesRuntimeLLM(config, selecionadoId = '') {
+  const llm = config.llm;
+  const padrao = presetPadrao(llm);
+  if (llm.modoSimulado) {
+    return { ativoId: 'mock', opcoes: [{ id: 'mock', nome: 'Modo demonstração', provedorNome: 'Demonstração', mock: true }] };
+  }
+  const ativo = determinarPresetAtivo(llm, selecionadoId);
+  const base = {
+    provedor: llm.provedor,
+    provedorNome: llm.provedorNome,
+    baseUrl: llm.baseUrl,
+    modelo: llm.modelo,
+    apiKey: llm.apiKey,
+    appUrl: llm.appUrl,
+    timeoutMs: llm.timeoutMs,
+    maxTokens: llm.maxTokens,
+  };
+  const mapa = new Map();
+  mapa.set(padrao.id, { ...base, id: padrao.id, nome: padrao.nome });
+  if (llm.provedor !== 'groq' && llm.groq?.apiKey) {
+    mapa.set('groq-gpt-oss-120b', {
+      id: 'groq-gpt-oss-120b',
+      nome: 'Groq GPT-OSS 120B',
+      provedor: 'groq',
+      provedorNome: PROVEDORES.groq.nome,
+      baseUrl: llm.groq.baseUrl,
+      modelo: llm.groq.modelo,
+      apiKey: llm.groq.apiKey,
+      appUrl: llm.appUrl,
+      timeoutMs: llm.timeoutMs,
+      maxTokens: llm.maxTokens,
+    });
+  }
+  if (llm.provedor !== 'openrouter' && llm.openrouter?.apiKey) {
+    mapa.set('openrouter-free', {
+      id: 'openrouter-free',
+      nome: 'OpenRouter Free',
+      provedor: 'openrouter',
+      provedorNome: PROVEDORES.openrouter.nome,
+      baseUrl: llm.openrouter.baseUrl,
+      modelo: llm.openrouter.modelo,
+      apiKey: llm.openrouter.apiKey,
+      appUrl: llm.appUrl,
+      timeoutMs: llm.timeoutMs,
+      maxTokens: llm.maxTokens,
+    });
+  }
+  const ativoId = mapa.has(ativo.id) ? ativo.id : padrao.id;
+  const ordem = [ativoId, padrao.id, 'groq-gpt-oss-120b', 'openrouter-free'];
+  const vistos = new Set();
+  const opcoes = [];
+  for (const id of ordem) {
+    if (!id || vistos.has(id) || !mapa.has(id)) continue;
+    vistos.add(id);
+    opcoes.push({ ...mapa.get(id), ativo: id === ativoId });
+  }
+  return { ativoId, opcoes };
 }

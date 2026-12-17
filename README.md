@@ -141,17 +141,26 @@ O modelo precisa saber usar *tool calling*. Sem isso, o chat ainda conversa, mas
 
 ### Seletor de modelo no topo do chat
 
-O botão do modelo no topo do chat (por exemplo, `OpenRouter · openrouter/free`) abre o seletor de presets. Cada item mostra o nome do preset, uma descrição e o status:
+O botão do modelo no topo do chat (por exemplo, `OpenAI compatível · qwen/qwen4-35b-a3b-uncensored`) abre o seletor. Cada item mostra o nome do preset, uma descrição e o status:
 
 - **Em uso:** é o preset ativo no momento.
-- **Disponível:** o provedor configurado pode usá-lo.
-- **Indisponível:** quando o provedor configurado não oferece aquele modelo, o item mostra a mensagem `modelo não disponível no provedor configurado`. Ao clicar, o aviso aparece também como notificação.
+- **Disponível:** pode ser escolhido com o que já está configurado no servidor.
+- **Indisponível:** mostra o motivo (por exemplo, `falta a chave GROQ_API_KEY no servidor`) e não aceita o clique.
 
-Presets conhecidos: `OpenRouter Free`, `Groq GPT-OSS 120B`, `Gemini 3.8 Flash` e `Qwen 3.8 27B Uncensored`. O seletor **não troca chaves nem endereços sozinho**: ele lê a configuração atual do servidor e avisa o que está ou não disponível. Para trocar de modelo de verdade, altere as variáveis de ambiente e reinicie o servidor (ou reimplante no Render).
+O **padrão é o modelo configurado nas variáveis do servidor** (no Render de hoje, o Qwen sem filtro da Inferway em `LLM_PROVIDER=custom`, `LLM_BASE_URL`, `LLM_MODEL` e `LLM_API_KEY`). O seletor mostra ainda:
+
+- **Groq GPT-OSS 120B:** fica disponível se existir `GROQ_API_KEY` no servidor (ou se `LLM_PROVIDER=groq` com `LLM_API_KEY`). Modelo padrão `openai/gpt-oss-120b` (`GROQ_MODEL` muda).
+- **OpenRouter Free:** fica disponível se existir `OPENROUTER_API_KEY` no servidor (ou se `LLM_PROVIDER=openrouter` com `LLM_API_KEY`). Usa o modelo gratuito `openrouter/free` (`OPENROUTER_MODEL` muda).
+
+Ao clicar num modelo disponível, o site chama `POST /api/modelo`; a escolha vale para as próximas mensagens, fica salva no banco (tabela `ajustes`, chave `modelo_preset`) e sobrevive a recarregar a página ou entrar de novo. Nenhuma chave aparece no painel, na sessão ou nas mensagens. Para voltar ao padrão, basta escolher de novo o preset do modelo sem filtro (ou chamar `POST /api/modelo` com o ID dele).
+
+**Se o modelo escolhido falhar** (cota, limite, chave recusada, erro ou demora), o servidor tenta o próximo provedor disponível na ordem: escolhido → padrão sem filtro → Groq → OpenRouter. A resposta continua no mesmo chat com um aviso no topo, em linguagem simples (ex.: "o modelo escolhido (Groq GPT-OSS 120B) falhou agora (limite de uso atingido). Usei o Qwen 3.8 27B Uncensored para continuar sem perder a conversa."). Se todos falharem, o chat recebe um erro claro (HTTP 502) e a mensagem do Danilo continua guardada para tentar de novo. O fallback não altera a escolha salva; a próxima mensagem tenta o modelo escolhido outra vez.
+
+As variáveis novas são **opcionais**: `GROQ_API_KEY` e `OPENROUTER_API_KEY` (para habilitar esses dois itens no seletor sem mexer no resto). `GROQ_MODEL`, `OPENROUTER_MODEL`, `GROQ_BASE_URL` e `OPENROUTER_BASE_URL` só são necessárias para usar outro modelo ou endereço.
 
 ### Como trocar de modelo
 
-Escolha o provedor, use a chave dele em `LLM_API_KEY` e reinicie o servidor local (`Ctrl+C` e `npm start`) ou reimplante no Render/VPS. Conversas e memórias ficam no banco e não são perdidas.
+Com o seletor, não é preciso reiniciar: escolha o modelo no topo do chat. Para mudar o **padrão** do servidor (o que vale antes de qualquer escolha), altere `LLM_PROVIDER`, `LLM_API_KEY`, `LLM_MODEL` (e `LLM_BASE_URL` no `custom`) e reinicie o servidor local (`Ctrl+C` e `npm start`) ou reimplante no Render/VPS. Conversas e memórias ficam no banco e não são perdidas.
 
 **OpenRouter Free (padrão):**
 ```env

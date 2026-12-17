@@ -64,6 +64,11 @@ const SCHEMA = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_anexos_conversa ON anexos(conversa_id, criada_em)`,
   `CREATE INDEX IF NOT EXISTS idx_anexos_mensagem ON anexos(mensagem_id)`,
+  `CREATE TABLE IF NOT EXISTS ajustes (
+    chave TEXT PRIMARY KEY,
+    valor TEXT NOT NULL,
+    atualizada_em INTEGER NOT NULL
+  )`,
 ];
 
 function agoraMs() {
@@ -212,6 +217,19 @@ export async function abrirBanco(config) {
       await run('DELETE FROM mensagens WHERE conversa_id = ?', [id]);
       const r = await run('DELETE FROM conversas WHERE id = ?', [id]);
       return r.mudancas > 0;
+    },
+
+    // -------------------------------------------------------------- ajustes
+    async obterAjuste(chave) {
+      return get('SELECT chave, valor, atualizada_em FROM ajustes WHERE chave = ?', [chave]);
+    },
+    async definirAjuste(chave, valor, ts = agoraMs()) {
+      await run(
+        `INSERT INTO ajustes (chave, valor, atualizada_em) VALUES (?, ?, ?)
+         ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor, atualizada_em = excluded.atualizada_em`,
+        [chave, String(valor ?? ''), ts],
+      );
+      return get('SELECT chave, valor, atualizada_em FROM ajustes WHERE chave = ?', [chave]);
     },
 
     // ------------------------------------------------------------ mensagens

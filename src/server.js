@@ -3,7 +3,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { APP_NAME, APP_VERSION, infoPublicaLLM } from './config.js';
+import { APP_NAME, APP_VERSION } from './config.js';
 import { abrirBanco } from './db.js';
 import { criarLLM, LLMError } from './llm.js';
 import { criarHubAgentes } from './agent-hub.js';
@@ -148,7 +148,7 @@ export async function criarServidor(config, { logger = console } = {}) {
   await store.limparSessoesExpiradas();
   const anexosDir = path.join(config.dataDir, 'anexos');
   await mkdir(anexosDir, { recursive: true });
-  const llm = criarLLM(config);
+  const llm = criarLLM(config, { store });
   const hub = criarHubAgentes({ limiteSaida: config.agenteSaidaMaxChars });
   const motor = criarMotorChat({ config, store, llm, hub, logger });
   const tentativasLogin = new Map();
@@ -232,7 +232,7 @@ export async function criarServidor(config, { logger = console } = {}) {
       autenticado: true,
       app: APP_NAME,
       versao: APP_VERSION,
-      llm: infoPublicaLLM(config),
+      llm: await llm.infoAtual(),
       agente: hub.status(),
       memoriaQuantidade: memorias.length,
       banco: store.backend,
@@ -414,6 +414,12 @@ export async function criarServidor(config, { logger = console } = {}) {
 
     // ------------------------------------------------------- exigem login
     await exigirSessao(req);
+
+    if (metodo === 'POST' && rota === '/api/modelo') {
+      const corpo = await lerCorpoJson(req, 20_000);
+      const info = await llm.definirModelo(corpo.id);
+      return responderJson(res, 200, { ok: true, llm: info });
+    }
 
     if (metodo === 'GET' && rota === '/api/estado') {
       return responderJson(res, 200, await estadoSessao());
