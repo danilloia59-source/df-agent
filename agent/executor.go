@@ -17,12 +17,13 @@ import (
 )
 
 const (
-	limiteLeitura     = 200_000
-	limiteEscrita     = 200_000
-	limiteSaida       = 65_536
-	limiteListagem    = 200
-	limiteSaidaLista  = 12_000
-	timeoutInstalacao = 270 * time.Second
+	limiteLeitura           = 200_000
+	limiteEscrita           = 200_000
+	limiteSaidaPadrao       = 65_536
+	limiteListagem          = 200
+	limiteSaidaLista        = 12_000
+	timeoutComandoPadrao    = 120 * time.Second
+	timeoutInstalacaoPadrao = 270 * time.Second
 )
 
 var (
@@ -34,6 +35,7 @@ type Executor struct {
 	workspace         string
 	timeoutComando    time.Duration
 	timeoutInstalacao time.Duration
+	limiteSaida       int
 }
 
 func novoExecutor(cfg *Config) (*Executor, error) {
@@ -54,12 +56,21 @@ func novoExecutor(cfg *Config) (*Executor, error) {
 	}
 	timeout := time.Duration(cfg.TempoLimiteComandoSegundos) * time.Second
 	if timeout <= 0 {
-		timeout = 120 * time.Second
+		timeout = timeoutComandoPadrao
+	}
+	timeoutInst := time.Duration(cfg.TempoLimiteInstalacaoSegundos) * time.Second
+	if timeoutInst <= 0 {
+		timeoutInst = timeoutInstalacaoPadrao
+	}
+	limite := cfg.LimiteSaidaBytes
+	if limite <= 0 {
+		limite = limiteSaidaPadrao
 	}
 	return &Executor{
 		workspace:         canon,
 		timeoutComando:    timeout,
-		timeoutInstalacao: timeoutInstalacao,
+		timeoutInstalacao: timeoutInst,
+		limiteSaida:       limite,
 	}, nil
 }
 
@@ -423,10 +434,12 @@ func (e *Executor) executarComandoPC(ctx context.Context, args map[string]json.R
 	if bruto, ok := args["timeoutSegundos"]; ok {
 		var segundos int
 		if json.Unmarshal(bruto, &segundos) == nil && segundos > 0 {
-			if segundos > 600 {
-				segundos = 600
-			}
 			timeout = time.Duration(segundos) * time.Second
+			// O teto configurado no agente (DFAGENT_COMMAND_TIMEOUT_SECONDS)
+			// sempre vale, mesmo que o pedido peça mais tempo.
+			if timeout > e.timeoutComando {
+				timeout = e.timeoutComando
+			}
 		}
 	}
 	programa, argumentos := shellParaScript(comando)
@@ -444,7 +457,7 @@ func (e *Executor) executarComandoPC(ctx context.Context, args map[string]json.R
 	if strings.TrimSpace(saida) == "" {
 		return "(comando concluído sem saída)", nil
 	}
-	return truncar(saida, limiteSaida+200), nil
+	return truncar(saida, e.limiteSaida+200), nil
 }
 
 type candidatoInstalacao struct {
@@ -522,12 +535,27 @@ func (e *Executor) instalarPacote(ctx context.Context, args map[string]json.RawM
 	if strings.TrimSpace(saida) == "" {
 		return fmt.Sprintf("Pacote %q instalado com %s.", pacote, gerenciador), nil
 	}
-	return truncar(saida, limiteSaida+200), nil
+	return truncar(saida, e.limiteSaida+200), nil
+}
+
+func resumoParcial(saida string) string {
+	texto := strings.TrimSpace(saida)
+	if texto == "" {
+		return ""
+	}
+	return "\nSaída parcial antes de parar:\n" + truncar(texto, 1500)
 }
 
 func (e *Executor) executarProcesso(ctx context.Context, nome string, args []string, timeout time.Duration) (string, int, error) {
 	if timeout <= 0 {
-		timeout = 120 * time.Second
+		timeout = e.timeoutComando
+	}
+	if timeout <= 0 {
+		timeout = timeoutComandoPadrao
+	}
+	limite := e.limiteSaida
+	if limite <= 0 {
+		limite = limiteSaidaPadrao
 	}
 	ctxCmd, cancelar := context.WithTimeout(ctx, timeout)
 	defer cancelar()
@@ -535,7 +563,7 @@ func (e *Executor) executarProcesso(ctx context.Context, nome string, args []str
 	cmd := exec.CommandContext(ctxCmd, nome, args...)
 	cmd.Dir = e.workspace
 	prepararProcesso(cmd)
-	buf := &bufferLimitado{max: limiteSaida}
+	buf := &bufferLimitado{max: limite}
 	cmd.Stdout = buf
 	cmd.Stderr = buf
 	cmd.WaitDelay = 5 * time.Second
@@ -543,11 +571,14 @@ func (e *Executor) executarProcesso(ctx context.Context, nome string, args []str
 	err := cmd.Run()
 	saida := buf.String()
 
+	if ctxCmd.Err() == context.DeadlineExceeded {
+		return saida, -1, fmt.Errorf("tempo limite de %s esgotado; o processo foi encerrado pelo agente%s", timeout, resumoParcial(saida))
+	}
+	if ctxCmd.Err() == context.Canceled {
+		return saida, -1, fmt.Errorf("comando cancelado (a pedido do chat ou porque o agente está encerrando); o processo foi encerrado%s", resumoParcial(saida))
+	}
 	if ctx.Err() != nil {
 		return saida, -1, errors.New("execução cancelada porque o agente está encerrando")
-	}
-	if ctxCmd.Err() == context.DeadlineExceeded {
-		return saida, -1, fmt.Errorf("tempo limite de %s esgotado; o comando pode ter sido interrompido", timeout)
 	}
 	if err != nil {
 		var exitErr *exec.ExitError

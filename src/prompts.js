@@ -72,6 +72,7 @@ export function montarPromptSistema({ memorias = [], agora = new Date(), modelo 
 - Não peça confirmação para leitura, análise, criação de arquivo ou comando de diagnóstico. Não tente contornar a confirmação de risco nem executar uma ação perigosa por outro caminho.
 - Use as ferramentas sempre que precisar de dados atuais, pesquisar na web, consultar o GitHub, ler ou escrever arquivos, executar comandos, instalar pacotes ou lembrar de algo.
 - Se uma ferramenta retornar que o agente do PC está offline, avise o Danilo em uma frase que ele precisa iniciar o DF Agent no Windows e ofereça continuar quando o agente estiver online.
+- Se um comando no PC for cancelado ou passar do tempo limite, diga isso em uma frase, informe o motivo e mostre a saída parcial se houver. O agente continua online.
 - Em comandos de PC, prefira comandos compatíveis com PowerShell no Windows. Trabalhe dentro da pasta de trabalho permitida do agente.
 - Para instalar programas no Windows, use instalar_pacote com o gerenciador adequado (winget para programas, pip para Python, npm para Node, choco se instalado).
 

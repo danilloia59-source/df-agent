@@ -77,6 +77,22 @@ LIMITES IMPORTANTES
   - Se voce mover a pasta de trabalho, rode o instalar.bat de novo.
   - Duas copias do agente nao rodam ao mesmo tempo na mesma sessao.
 
+COMANDOS LONGOS (TEMPO LIMITE E CANCELAMENTO)
+---------------------------------------------
+  - Cada comando tem tempo maximo de execucao. Se passar do limite, o agente
+    mata o processo e avisa o chat com o motivo e a saida parcial.
+  - Enquanto um comando roda, o agente continua online. No topo do chat
+    aparece "Comando em andamento" e o botao "Cancelar comando".
+  - A saida de cada comando e limitada (o restante e cortado com aviso).
+  - Variaveis de ambiente opcionais no PC (se definidas antes de iniciar o
+    agente):
+      DFAGENT_COMMAND_TIMEOUT_SECONDS  tempo maximo por comando (padrao 120;
+                                       minimo 5, maximo 3600)
+      DFAGENT_INSTALL_TIMEOUT_SECONDS  tempo maximo de instalacao (padrao 270)
+      DFAGENT_MAX_OUTPUT_BYTES         saida maxima guardada (padrao 65536)
+  - O config.json tambem aceita tempoLimiteComandoSegundos,
+    tempoLimiteInstalacaoSegundos e limiteSaidaBytes.
+
 ATALHO DA AREA DE TRABALHO
 --------------------------
   O atalho "DF Agent" inicia o agente em segundo plano (sem janela). Se ele

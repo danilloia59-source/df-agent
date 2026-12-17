@@ -122,7 +122,7 @@ export async function criarServidor(config, { logger = console } = {}) {
   const store = await abrirBanco(config);
   await store.limparSessoesExpiradas();
   const llm = criarLLM(config);
-  const hub = criarHubAgentes();
+  const hub = criarHubAgentes({ limiteSaida: config.agenteSaidaMaxChars });
   const motor = criarMotorChat({ config, store, llm, hub, logger });
   const tentativasLogin = new Map();
 
@@ -348,6 +348,12 @@ export async function criarServidor(config, { logger = console } = {}) {
 
     if (metodo === 'GET' && rota === '/api/estado') {
       return responderJson(res, 200, await estadoSessao());
+    }
+
+    if (metodo === 'POST' && rota === '/api/agente/cancelar') {
+      const corpo = await lerCorpoJson(req, 20_000);
+      const cancelados = hub.cancelarComandos({ id: corpo.id, agentId: corpo.agentId });
+      return responderJson(res, 200, { ok: true, cancelados, agente: hub.status() });
     }
 
     if (metodo === 'GET' && rota === '/api/conversas') {

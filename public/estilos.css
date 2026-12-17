@@ -782,6 +782,24 @@ button {
   color: var(--texto-3);
 }
 
+.pill.pill-cancelar {
+  cursor: pointer;
+  background: #fffbeb;
+  border-color: #fde68a;
+  color: #92400e;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.pill.pill-cancelar:hover {
+  background: #fef3c7;
+}
+
+.pill.pill-cancelar[hidden] {
+  display: none;
+}
+
 .faixa-aviso {
   align-self: center;
   width: calc(100% - 36px);

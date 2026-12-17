@@ -18,12 +18,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 )
 
-const versaoAgente = "1.0.0"
+const versaoAgente = "1.1.0"
 
 const (
 	intervaloMinimoReconexao = 1 * time.Second
@@ -34,13 +35,15 @@ const (
 var idValido = regexp.MustCompile(`^[A-Za-z0-9_.:-]{3,80}$`)
 
 type Config struct {
-	ServidorURL                string `json:"servidorUrl"`
-	Token                      string `json:"token"`
-	AgentID                    string `json:"agentId"`
-	PastaTrabalho              string `json:"pastaTrabalho"`
-	Nome                       string `json:"nome,omitempty"`
-	ArquivoLog                 string `json:"arquivoLog,omitempty"`
-	TempoLimiteComandoSegundos int    `json:"tempoLimiteComandoSegundos,omitempty"`
+	ServidorURL                   string `json:"servidorUrl"`
+	Token                         string `json:"token"`
+	AgentID                       string `json:"agentId"`
+	PastaTrabalho                 string `json:"pastaTrabalho"`
+	Nome                          string `json:"nome,omitempty"`
+	ArquivoLog                    string `json:"arquivoLog,omitempty"`
+	TempoLimiteComandoSegundos    int    `json:"tempoLimiteComandoSegundos,omitempty"`
+	TempoLimiteInstalacaoSegundos int    `json:"tempoLimiteInstalacaoSegundos,omitempty"`
+	LimiteSaidaBytes              int    `json:"limiteSaidaBytes,omitempty"`
 }
 
 type Comando struct {
@@ -221,14 +224,45 @@ func carregarConfig(caminho string) (*Config, error) {
 	if canon, err := filepath.EvalSymlinks(cfg.PastaTrabalho); err == nil {
 		cfg.PastaTrabalho = canon
 	}
+	// Variáveis de ambiente do agente (ajuste fácil sem editar o config.json).
+	// DFAGENT_COMMAND_TIMEOUT_SECONDS: tempo máximo de cada comando no PC.
+	// DFAGENT_INSTALL_TIMEOUT_SECONDS: tempo máximo de cada instalação.
+	// DFAGENT_MAX_OUTPUT_BYTES: tamanho máximo da saída guardada de um comando.
+	if n, ok := inteiroAmbiente("DFAGENT_COMMAND_TIMEOUT_SECONDS"); ok {
+		cfg.TempoLimiteComandoSegundos = n
+	}
 	if cfg.TempoLimiteComandoSegundos <= 0 {
 		cfg.TempoLimiteComandoSegundos = 120
 	}
 	if cfg.TempoLimiteComandoSegundos < 5 {
 		cfg.TempoLimiteComandoSegundos = 5
 	}
-	if cfg.TempoLimiteComandoSegundos > 600 {
-		cfg.TempoLimiteComandoSegundos = 600
+	if cfg.TempoLimiteComandoSegundos > 3600 {
+		cfg.TempoLimiteComandoSegundos = 3600
+	}
+	if n, ok := inteiroAmbiente("DFAGENT_INSTALL_TIMEOUT_SECONDS"); ok {
+		cfg.TempoLimiteInstalacaoSegundos = n
+	}
+	if cfg.TempoLimiteInstalacaoSegundos <= 0 {
+		cfg.TempoLimiteInstalacaoSegundos = 270
+	}
+	if cfg.TempoLimiteInstalacaoSegundos < 30 {
+		cfg.TempoLimiteInstalacaoSegundos = 30
+	}
+	if cfg.TempoLimiteInstalacaoSegundos > 3600 {
+		cfg.TempoLimiteInstalacaoSegundos = 3600
+	}
+	if n, ok := inteiroAmbiente("DFAGENT_MAX_OUTPUT_BYTES"); ok {
+		cfg.LimiteSaidaBytes = n
+	}
+	if cfg.LimiteSaidaBytes <= 0 {
+		cfg.LimiteSaidaBytes = 65536
+	}
+	if cfg.LimiteSaidaBytes < 1024 {
+		cfg.LimiteSaidaBytes = 1024
+	}
+	if cfg.LimiteSaidaBytes > 1_000_000 {
+		cfg.LimiteSaidaBytes = 1_000_000
 	}
 	if cfg.ArquivoLog == "" {
 		cfg.ArquivoLog = filepath.Join(filepath.Dir(caminho), "agent.log")
@@ -236,6 +270,18 @@ func carregarConfig(caminho string) (*Config, error) {
 		cfg.ArquivoLog = filepath.Join(filepath.Dir(caminho), cfg.ArquivoLog)
 	}
 	return &cfg, nil
+}
+
+func inteiroAmbiente(nome string) (int, bool) {
+	valor := strings.TrimSpace(os.Getenv(nome))
+	if valor == "" {
+		return 0, false
+	}
+	n, err := strconv.Atoi(valor)
+	if err != nil {
+		return 0, false
+	}
+	return n, true
 }
 
 func criarLogger(cfg *Config, caminhoConfig string) (*log.Logger, func(), error) {
@@ -278,14 +324,32 @@ func executarLoop(ctx context.Context, cfg *Config, executor *Executor, logger *
 	backoff := intervaloMinimoReconexao
 	conectado := false
 	ultimoAviso := time.Time{}
+	// Comandos rodam em segundo plano para o agente continuar fazendo poll
+	// enquanto executa. Assim o servidor o mantém online e pode mandar o
+	// pedido de cancelamento (tipo "cancelar").
+	executando := map[string]context.CancelFunc{}
+	concluidos := make(chan string, 32)
+	cancelarTudo := func() {
+		for id, cancelar := range executando {
+			cancelar()
+			delete(executando, id)
+		}
+	}
 
 	for {
+		select {
+		case id := <-concluidos:
+			delete(executando, id)
+		default:
+		}
 		if ctx.Err() != nil {
+			cancelarTudo()
 			return
 		}
 		comando, err := fazerPoll(ctx, cliente, cfg, executor.workspace)
 		if err != nil {
 			if ctx.Err() != nil {
+				cancelarTudo()
 				return
 			}
 			if conectado {
@@ -296,6 +360,7 @@ func executarLoop(ctx context.Context, cfg *Config, executor *Executor, logger *
 				ultimoAviso = time.Now()
 			}
 			if !dormir(ctx, backoff) {
+				cancelarTudo()
 				return
 			}
 			backoff *= 2
@@ -316,24 +381,48 @@ func executarLoop(ctx context.Context, cfg *Config, executor *Executor, logger *
 			continue
 		}
 		if comando.Tipo == "parar" {
+			cancelarTudo()
 			return
+		}
+		if comando.Tipo == "cancelar" {
+			if cancelar, ok := executando[comando.ID]; ok {
+				cancelar()
+				logger.Printf("Cancelamento solicitado para o comando %s", comando.ID)
+			} else {
+				logger.Printf("Cancelamento recebido para comando que não está em andamento: %s", comando.ID)
+			}
+			continue
 		}
 		if comando.Tipo != "comando" || comando.ID == "" {
 			continue
 		}
+		if _, ocupado := executando[comando.ID]; ocupado {
+			continue
+		}
 
-		inicio := time.Now()
-		resultado := executarComando(ctx, executor, *comando)
-		resultado.AgentID = cfg.AgentID
-		resultado.ID = comando.ID
-		if resultado.OK {
-			logger.Printf("Comando %s concluído | ferramenta=%s | duração=%s", comando.ID, comando.Ferramenta, time.Since(inicio).Round(time.Millisecond))
-		} else {
-			logger.Printf("Comando %s falhou | ferramenta=%s | duração=%s | erro=%s", comando.ID, comando.Ferramenta, time.Since(inicio).Round(time.Millisecond), resumir(resultado.Erro, 300))
-		}
-		if err := enviarResultado(ctx, cliente, cfg, resultado); err != nil && ctx.Err() == nil {
-			logger.Printf("Falha ao enviar o resultado do comando %s: %v", comando.ID, err)
-		}
+		ctxComando, cancelar := context.WithCancel(ctx)
+		executando[comando.ID] = cancelar
+		go executarComandoEmSegundoPlano(ctx, ctxComando, cancelar, cliente, cfg, executor, *comando, logger, concluidos)
+	}
+}
+
+func executarComandoEmSegundoPlano(ctx context.Context, ctxComando context.Context, cancelar context.CancelFunc, cliente *http.Client, cfg *Config, executor *Executor, comando Comando, logger *log.Logger, concluidos chan<- string) {
+	defer cancelar()
+	inicio := time.Now()
+	resultado := executarComando(ctxComando, executor, comando)
+	resultado.AgentID = cfg.AgentID
+	resultado.ID = comando.ID
+	if resultado.OK {
+		logger.Printf("Comando %s concluído | ferramenta=%s | duração=%s", comando.ID, comando.Ferramenta, time.Since(inicio).Round(time.Millisecond))
+	} else {
+		logger.Printf("Comando %s falhou | ferramenta=%s | duração=%s | erro=%s", comando.ID, comando.Ferramenta, time.Since(inicio).Round(time.Millisecond), resumir(resultado.Erro, 300))
+	}
+	if err := enviarResultado(ctx, cliente, cfg, resultado); err != nil && ctx.Err() == nil {
+		logger.Printf("Falha ao enviar o resultado do comando %s: %v", comando.ID, err)
+	}
+	select {
+	case concluidos <- comando.ID:
+	default:
 	}
 }
 
@@ -383,6 +472,11 @@ func fazerPoll(ctx context.Context, cliente *http.Client, cfg *Config, workspace
 	case "ping":
 		return nil, nil
 	case "parar":
+		return &comando, nil
+	case "cancelar":
+		if comando.ID == "" {
+			return nil, nil
+		}
 		return &comando, nil
 	case "comando":
 		if comando.Argumentos == nil {

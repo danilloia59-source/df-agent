@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 
 const ESPERA_POLL_MS = 25_000;
 const JANELA_ONLINE_MS = 55_000;
-const LIMITE_SAIDA = 60_000;
+const LIMITE_SAIDA_PADRAO = 60_000;
+const TEMPO_AGENTE_PADRAO_MS = 135_000;
 
 export class AgenteOfflineError extends Error {
   constructor(mensagem = 'O agente do PC está offline. Inicie o DF Agent no Windows e tente de novo.') {
@@ -37,8 +38,12 @@ function textoCurto(valor, max = 160) {
 /**
  * Hub de agentes: o agente no PC faz long-poll em /api/agente/poll.
  * O servidor enfileira comandos e resolve a promessa quando o resultado chega.
+ * O agente continua fazendo poll enquanto executa um comando, então:
+ *  - fica online no site/chat;
+ *  - recebe "cancelar" para um comando em andamento;
+ *  - o status mostra qual comando está rodando.
  */
-export function criarHubAgentes() {
+export function criarHubAgentes({ limiteSaida = LIMITE_SAIDA_PADRAO } = {}) {
   const agentes = new Map();
   const comandos = new Map();
   let parado = false;
@@ -56,6 +61,8 @@ export function criarHubAgentes() {
         waiters: new Set(),
         lastSeen: 0,
         connectedAt: Date.now(),
+        emAndamento: null,
+        pollToken: null,
       };
       agentes.set(agentId, a);
     }
@@ -71,6 +78,12 @@ export function criarHubAgentes() {
 
   function acordar(a) {
     for (const finalizar of [...a.waiters]) finalizar();
+  }
+
+  function enfileirarCancelamento(agente, id) {
+    if (!agente || !id) return;
+    agente.queue.push({ tipo: 'cancelar', id });
+    acordar(agente);
   }
 
   function estaOnline() {
@@ -95,11 +108,28 @@ export function criarHubAgentes() {
     }
     if (parado) return null;
     const a = tocarAgente(agentId, info);
+    // Só o poll mais recente deste agente entrega comandos. Se houver um poll
+    // antigo pendurado (agente reiniciado ou conexão morta), ele é liberado
+    // com ping para não "roubar" o comando da fila.
+    const token = Symbol('poll');
+    a.pollToken = token;
+    acordar(a);
     const limite = Date.now() + ESPERA_POLL_MS;
-    while (!parado) {
-      if (a.queue.length) return a.queue.shift();
+    while (!parado && a.pollToken === token) {
+      if (a.queue.length) {
+        a.pollToken = null;
+        const item = a.queue.shift();
+        if (item?.tipo === 'comando') {
+          const comando = comandos.get(item.id);
+          if (comando) {
+            comando.entregueEm = Date.now();
+            a.emAndamento = { id: item.id, ferramenta: item.ferramenta, inicioEm: comando.entregueEm };
+          }
+        }
+        return item;
+      }
       const restante = limite - Date.now();
-      if (restante <= 0) return null;
+      if (restante <= 0) break;
       await new Promise((resolve) => {
         let finalizado = false;
         const finalizar = () => {
@@ -113,10 +143,12 @@ export function criarHubAgentes() {
         a.waiters.add(finalizar);
       });
     }
-    return { tipo: 'parar' };
+    if (a.pollToken === token) a.pollToken = null;
+    if (parado) return { tipo: 'parar' };
+    return null;
   }
 
-  function enviarComando(ferramenta, argumentos, { agentId = '', timeoutMs = 120_000 } = {}) {
+  function enviarComando(ferramenta, argumentos, { agentId = '', timeoutMs = TEMPO_AGENTE_PADRAO_MS } = {}) {
     if (parado) return Promise.reject(new AgenteOfflineError('O servidor está encerrando.'));
     const agente = selecionarAgente(agentId);
     if (!agente) return Promise.reject(new AgenteOfflineError());
@@ -131,12 +163,23 @@ export function criarHubAgentes() {
       };
       const timer = setTimeout(() => {
         comandos.delete(id);
-        const indice = agente.queue.findIndex((c) => c.id === id);
-        if (indice >= 0) agente.queue.splice(indice, 1);
-        reject(new AgenteTimeoutError());
+        const indice = agente.queue.findIndex((c) => c.tipo === 'comando' && c.id === id);
+        if (indice >= 0) {
+          agente.queue.splice(indice, 1);
+        } else {
+          // Já está rodando no PC: pede o cancelamento para o processo ser encerrado.
+          enfileirarCancelamento(agente, id);
+        }
+        if (agente.emAndamento?.id === id) agente.emAndamento = null;
+        reject(
+          new AgenteTimeoutError(
+            'O comando no PC passou do tempo limite e foi cancelado. O agente continua online.',
+          ),
+        );
       }, timeoutMs);
       comando.aoResolver = (resultado) => {
         clearTimeout(timer);
+        if (agente.emAndamento?.id === id) agente.emAndamento = null;
         resolve(resultado);
       };
       comandos.set(id, comando);
@@ -150,15 +193,48 @@ export function criarHubAgentes() {
     const existente = agentes.get(agentId);
     if (existente) existente.lastSeen = Date.now();
     const id = typeof corpo?.id === 'string' ? corpo.id : '';
+    if (existente && existente.emAndamento?.id === id) existente.emAndamento = null;
     const comando = comandos.get(id);
     if (!comando || comando.agenteId !== agentId) return false;
     comandos.delete(id);
     comando.aoResolver({
       ok: corpo.ok === true,
-      saida: limitarTexto(corpo.saida ?? corpo.output ?? '', LIMITE_SAIDA),
+      saida: limitarTexto(corpo.saida ?? corpo.output ?? '', limiteSaida),
       erro: limitarTexto(corpo.erro ?? corpo.error ?? '', 4000),
     });
     return true;
+  }
+
+  /**
+   * Cancela comandos em andamento (ou na fila) e devolve o chat na hora.
+   * O agente continua online; recebe um pedido "cancelar" e mata o processo.
+   */
+  function cancelarComandos({ id = '', agentId = '' } = {}) {
+    const alvoId = typeof id === 'string' ? id : '';
+    const alvoAgente = typeof agentId === 'string' ? agentId : '';
+    let cancelados = 0;
+    for (const [cmdId, comando] of [...comandos]) {
+      if (alvoId && cmdId !== alvoId) continue;
+      if (alvoAgente && comando.agenteId !== alvoAgente) continue;
+      const agente = agentes.get(comando.agenteId);
+      comandos.delete(cmdId);
+      if (agente) {
+        const indice = agente.queue.findIndex((c) => c.tipo === 'comando' && c.id === cmdId);
+        if (indice >= 0) {
+          agente.queue.splice(indice, 1);
+        } else {
+          enfileirarCancelamento(agente, cmdId);
+        }
+        if (agente.emAndamento?.id === cmdId) agente.emAndamento = null;
+      }
+      comando.aoResolver({
+        ok: false,
+        saida: '',
+        erro: 'Ação cancelada a pedido do Danilo. O agente continua online.',
+      });
+      cancelados++;
+    }
+    return cancelados;
   }
 
   function status() {
@@ -172,10 +248,16 @@ export function criarHubAgentes() {
         so: a.so,
         online: agora - a.lastSeen <= JANELA_ONLINE_MS,
         ultimoContatoEm: a.lastSeen,
+        emAndamento: a.emAndamento ? { ...a.emAndamento } : null,
       }))
       .sort((x, y) => y.ultimoContatoEm - x.ultimoContatoEm);
     const online = agentesLista.filter((a) => a.online);
-    return { online: online.length > 0, quantidade: online.length, agentes: agentesLista.slice(0, 10) };
+    return {
+      online: online.length > 0,
+      quantidade: online.length,
+      comandosEmAndamento: online.filter((a) => a.emAndamento).length,
+      agentes: agentesLista.slice(0, 10),
+    };
   }
 
   function parar() {
@@ -187,5 +269,5 @@ export function criarHubAgentes() {
     }
   }
 
-  return { poll, enviarComando, receberResultado, estaOnline, status, parar };
+  return { poll, enviarComando, receberResultado, cancelarComandos, estaOnline, status, parar };
 }

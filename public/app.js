@@ -39,6 +39,7 @@ const el = {
   subtituloModelo: $('subtitulo-modelo'),
   pillModelo: $('pill-modelo'),
   pillAgente: $('pill-agente'),
+  btnCancelarComando: $('btn-cancelar-comando'),
   faixaAviso: $('faixa-aviso'),
   telaChat: $('tela-chat'),
   mensagens: $('mensagens'),
@@ -395,9 +396,12 @@ function aplicarStatus() {
   el.pillAgente.className = `pill ${online ? 'online' : 'offline'}`;
   el.pillAgenteTexto.textContent = online ? 'Agente online' : 'Agente offline';
   const agente = (ag.agentes || []).find((a) => a.online);
+  const emAndamento = agente?.emAndamento || (ag.agentes || []).map((a) => a.emAndamento).find(Boolean) || null;
   el.pillAgente.title = online
-    ? `PC: ${agente?.hostname || 'conectado'} | Pasta de trabalho: ${agente?.workspace || '—'}`
+    ? `PC: ${agente?.hostname || 'conectado'} | Pasta de trabalho: ${agente?.workspace || '—'}${emAndamento ? ' | Comando em andamento' : ''}`
     : 'O agente do PC não está conectado.';
+  if (el.pillAgenteTexto && emAndamento) el.pillAgenteTexto.textContent = 'Comando em andamento';
+  if (el.btnCancelarComando) el.btnCancelarComando.hidden = !emAndamento;
   el.dicaAgente.hidden = online;
 
   el.statusRodape.textContent = `${l?.modelo || 'Modelo'} · PC ${online ? 'conectado' : 'offline'}${estado.banco ? ` · banco ${estado.banco}` : ''}`;
@@ -914,6 +918,10 @@ async function enviarMensagem(textoBruto) {
 
   mostrarTelaChat();
   rolarParaFim();
+  // Atualiza o status para mostrar "Comando em andamento" e o botão de cancelar.
+  setTimeout(() => {
+    if (estado.autenticado && estado.enviando) atualizarStatus();
+  }, 2500);
 
   try {
     const id = estado.atual.conversa.id;
@@ -1170,6 +1178,23 @@ el.btnVoltarChat.addEventListener('click', () => {
   renderListaConversas();
   if (podeConversar()) el.entrada.focus();
 });
+el.btnCancelarComando?.addEventListener('click', async () => {
+  el.btnCancelarComando.disabled = true;
+  try {
+    const dados = await api('/api/agente/cancelar', { metodo: 'POST', corpo: {} });
+    toast(
+      dados.cancelados
+        ? 'Cancelamento pedido ao agente. O resultado aparece no chat em instantes.'
+        : 'Nenhum comando em andamento para cancelar.',
+    );
+    await atualizarStatus();
+  } catch (erro) {
+    if (estado.autenticado) toast(erro.message, 'erro');
+  } finally {
+    el.btnCancelarComando.disabled = false;
+  }
+});
+
 el.btnNova.addEventListener('click', novaConversa);
 el.btnMenu.addEventListener('click', abrirSidebar);
 el.btnFecharSidebar.addEventListener('click', fecharSidebar);

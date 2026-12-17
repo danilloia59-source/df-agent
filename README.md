@@ -267,8 +267,10 @@ O que o classificador considera perigoso em `executar_comando` (lista sujeita a 
 ### Limites do agente no PC
 
 - Só aceita caminhos relativos dentro da pasta de trabalho. Bloqueia `..`, caminhos absolutos, letras de unidade (`C:`), links simbólicos e nomes com caracteres de controle.
-- Leitura de arquivo: até 200.000 bytes; binários são recusados. Escrita: até 200.000 caracteres. Saída de comando: até 64 KB (o restante é cortado com aviso).
-- Comandos: tempo limite padrão de 120 segundos; instalações: até 270 segundos. O servidor espera até 120 s por comando e 300 s por instalação.
+- Leitura de arquivo: até 200.000 bytes; binários são recusados. Escrita: até 200.000 caracteres. Saída de comando: até 64 KB no agente (`DFAGENT_MAX_OUTPUT_BYTES`, padrão 65.536 bytes) e até 60.000 caracteres no servidor (`AGENT_OUTPUT_MAX_CHARS`); o restante é cortado com aviso.
+- Comandos: tempo limite padrão de 120 segundos, ajustável no PC por `DFAGENT_COMMAND_TIMEOUT_SECONDS` (5 a 3.600 s) ou por `tempoLimiteComandoSegundos` no `config.json`; instalações: até 270 segundos (`DFAGENT_INSTALL_TIMEOUT_SECONDS`). Ao passar do limite, o agente mata o processo (inclusive os filhos) e devolve o erro com a saída parcial; o chat mostra o aviso.
+- O servidor espera até 135 s por comando (`AGENT_TIMEOUT_MS`, padrão 135.000 ms) e 300 s por instalação. Se estourar, o servidor pede o cancelamento ao agente, avisa no chat e o agente continua online.
+- **Comando longo sem derrubar o agente:** o agente continua fazendo poll enquanto executa. O site mostra "Comando em andamento" e o botão **Cancelar comando** aparece no topo; ele chama `POST /api/agente/cancelar`, o agente mata o processo e o chat recebe o aviso de cancelamento em vez de "Agente offline".
 - O agente roda como usuário comum. Ele não eleva privilégios sozinho. Alguns instaladores via `winget` podem pedir elevação ou abrir uma janela própria do instalador; se isso acontecer, o agente reporta o resultado do jeito que vier.
 - `pesquisar_web` usa o Bing RSS (gratuito, sem chave) e, como alternativa, o DuckDuckGo Instant Answer. Se você definir `TAVILY_API_KEY`, usa o Tavily primeiro. Resultados mudam conforme a internet do servidor.
 - `consultar_github` é somente leitura: dados do repositório, listar pasta, ler arquivo e listar issues abertas. Repositórios públicos funcionam sem chave; `GITHUB_TOKEN` opcional libera privados e aumenta o limite de requisições. O agente não cria issues, não faz push e não altera repositórios.

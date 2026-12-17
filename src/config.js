@@ -218,8 +218,11 @@ export function carregarConfig(env = process.env) {
     historicoLimite: inteiroEnv(env.CHAT_HISTORY_LIMIT, 20, { min: 2, max: 200 }),
     mensagemMaxChars: inteiroEnv(env.CHAT_MESSAGE_MAX_CHARS, 4000, { min: 200, max: 100_000 }),
     contextoMaxChars: inteiroEnv(env.CHAT_CONTEXT_MAX_CHARS, 24_000, { min: 1000, max: 400_000 }),
-    tempoAgenteMs: Math.max(10_000, Number(env.AGENT_TIMEOUT_MS || 120_000)),
+    // O servidor espera um pouco mais que o agente (padrão 120 s no PC) para
+    // receber o erro de tempo limite dele antes de cancelar pelo servidor.
+    tempoAgenteMs: inteiroEnv(env.AGENT_TIMEOUT_MS, 135_000, { min: 1000, max: 3_600_000 }),
     tempoInstalacaoMs: Math.max(60_000, Number(env.AGENT_INSTALL_TIMEOUT_MS || 300_000)),
+    agenteSaidaMaxChars: inteiroEnv(env.AGENT_OUTPUT_MAX_CHARS, 60_000, { min: 1000, max: 1_000_000 }),
     llm: {
       provedor,
       provedorNome: def.nome,
