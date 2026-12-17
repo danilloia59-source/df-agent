@@ -187,7 +187,7 @@ test('protocolo servidor-agente: ações seguras executam sozinhas; destrutivas 
     assert.equal(ultimaChamada.body.messages.at(-1).role, 'user');
     assert.match(ultimaChamada.body.messages.at(-1).content, /Status: executada/);
     assert.match(ultimaChamada.body.messages.at(-1).content, /Arquivo apagado: segredo\.txt/);
-    assert.equal(ultimaChamada.body.tools.length, 9, 'a continuação mantém as ferramentas disponíveis');
+    assert.equal(ultimaChamada.body.tools.length, 10, 'a continuação mantém as ferramentas disponíveis');
 
     // 4) executar_comando classificada como perigosa (shutdown) exige confirmação.
     antes = executados.length;

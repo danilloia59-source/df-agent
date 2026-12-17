@@ -15,6 +15,7 @@ import {
 import { pesquisarWeb } from './search.js';
 import { consultarGitHub } from './github.js';
 import { AgenteOfflineError } from './agent-hub.js';
+import { executarAutoMelhoria } from './auto-melhoria.js';
 import { limitarHistorico, podarResultadosAntigos } from './contexto.js';
 import { blocoParaModeloAnexo } from './anexos.js';
 
@@ -216,7 +217,8 @@ export function criarMotorChat({ config, store, llm, hub, logger = console }) {
         const agenteInfo = hub.status().agentes.find((a) => a.online) || null;
         const risco = avaliarRisco(tc.name, args, { workspace: agenteInfo?.workspace || '' });
         if (risco.exigir) {
-          if (!hub.estaOnline()) {
+          // A auto-melhoria roda no servidor; só ferramentas do PC exigem agente online.
+          if (FERRAMENTAS_AGENTE.has(tc.name) && !hub.estaOnline()) {
             mensagens.push({
               role: 'tool',
               tool_call_id: tc.id,
@@ -391,7 +393,8 @@ export function criarMotorChat({ config, store, llm, hub, logger = console }) {
       return { acao: await store.obterAcao(acaoId) };
     }
 
-    if (!hub.estaOnline()) {
+    const ehAutoMelhoria = acao.ferramenta === 'melhorar_codigo';
+    if (!ehAutoMelhoria && !hub.estaOnline()) {
       throw new AgenteOfflineError(
         'O agente do PC está offline. A ação continua pendente. Inicie o DF Agent no Windows e clique em Confirmar de novo.',
       );
@@ -409,19 +412,30 @@ export function criarMotorChat({ config, store, llm, hub, logger = console }) {
 
     let statusFinal = 'executada';
     let resultadoTexto = '';
-    try {
-      const timeoutMs = acao.ferramenta === 'instalar_pacote' ? config.tempoInstalacaoMs : config.tempoAgenteMs;
-      const resultado = await hub.enviarComando(acao.ferramenta, args, { timeoutMs });
-      if (resultado.ok) {
-        statusFinal = 'executada';
-        resultadoTexto = resultado.saida || '(ação concluída sem saída)';
-      } else {
+    if (ehAutoMelhoria) {
+      try {
+        const resultado = await executarAutoMelhoria({ args, config, logger });
+        statusFinal = resultado.ok ? 'executada' : 'falhou';
+        resultadoTexto = resultado.mensagem;
+      } catch (erro) {
         statusFinal = 'falhou';
-        resultadoTexto = resultado.erro || 'O agente no PC não conseguiu concluir a ação.';
+        resultadoTexto = `Nada foi publicado. A auto-melhoria falhou: ${erro?.message || 'erro desconhecido'}`;
       }
-    } catch (erro) {
-      statusFinal = 'falhou';
-      resultadoTexto = erro?.message || 'Falha ao falar com o agente do PC.';
+    } else {
+      try {
+        const timeoutMs = acao.ferramenta === 'instalar_pacote' ? config.tempoInstalacaoMs : config.tempoAgenteMs;
+        const resultado = await hub.enviarComando(acao.ferramenta, args, { timeoutMs });
+        if (resultado.ok) {
+          statusFinal = 'executada';
+          resultadoTexto = resultado.saida || '(ação concluída sem saída)';
+        } else {
+          statusFinal = 'falhou';
+          resultadoTexto = resultado.erro || 'O agente no PC não conseguiu concluir a ação.';
+        }
+      } catch (erro) {
+        statusFinal = 'falhou';
+        resultadoTexto = erro?.message || 'Falha ao falar com o agente do PC.';
+      }
     }
 
     await store.concluirAcao(acaoId, statusFinal, truncar(resultadoTexto, 20_000));

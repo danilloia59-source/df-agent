@@ -1,4 +1,7 @@
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const DIR_PROJETO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 export const APP_NAME = 'DF Agent';
 export const APP_VERSION = '1.0.0';
@@ -230,6 +233,17 @@ export function carregarConfig(env = process.env) {
     anexosMaxArquivoBytes: inteiroEnv(env.ATTACH_MAX_FILE_MB, 10, { min: 1, max: 50 }) * 1024 * 1024,
     anexosMaxTotalBytes: inteiroEnv(env.ATTACH_MAX_TOTAL_MB, 20, { min: 1, max: 100 }) * 1024 * 1024,
     anexoTextoMaxChars: inteiroEnv(env.ATTACH_TEXT_MAX_CHARS, 12_000, { min: 500, max: 200_000 }),
+    // Auto-melhoria: o DF Agent altera o próprio código com backup, testes e
+    // publicação no GitHub só depois da confirmação no card. GITHUB_TOKEN
+    // (já usado para leitura) precisa ter permissão de escrita no repositório.
+    autoMelhoria: {
+      repo: String(env.SELF_GITHUB_REPO || 'danilloia59-source/df-agent').trim() || 'danilloia59-source/df-agent',
+      branch: String(env.SELF_GITHUB_BRANCH || 'main').trim() || 'main',
+      repoDir: path.resolve(env.SELF_REPO_DIR || DIR_PROJETO),
+      testCmd: String(env.SELF_TEST_CMD || 'npm test').trim() || 'npm test',
+      timeoutMs: inteiroEnv(env.SELF_TEST_TIMEOUT_MS, 240_000, { min: 5000, max: 600_000 }),
+      githubApiUrl: (String(env.GITHUB_API_URL || 'https://api.github.com').trim() || 'https://api.github.com').replace(/\/+$/, ''),
+    },
     llm: {
       provedor,
       provedorNome: def.nome,

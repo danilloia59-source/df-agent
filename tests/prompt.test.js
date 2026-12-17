@@ -48,6 +48,15 @@ test('prompt de sistema traz o modo tarefa completa sem afrouxar a confirmação
   assert.match(prompt, /Depois da confirmação, execute e siga com o restante da tarefa sem pedir de novo/);
 });
 
+test('prompt de sistema orienta sobre auto-melhoria com segurança (confirmação, testes e GitHub)', () => {
+  const prompt = montarPromptSistema({ memorias: [], modelo: 'modelo-teste' });
+  assert.match(prompt, /## Auto-melhoria \(melhorar o próprio código\)/);
+  assert.match(prompt, /use a ferramenta melhorar_codigo/);
+  assert.match(prompt, /Não altere tests\/, package\.json, package-lock\.json nem arquivos de deploy/);
+  assert.match(prompt, /o sistema cria o card de confirmação sozinho/i);
+  assert.match(prompt, /nunca peça para ele colar segredo no chat/);
+});
+
 test('prompt de sistema orienta sobre anexos (PDF/texto lidos; imagem e vídeo só recebidos)', () => {
   const prompt = montarPromptSistema({ memorias: [], modelo: 'modelo-teste' });
   assert.match(prompt, /## Anexos/);

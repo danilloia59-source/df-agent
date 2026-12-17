@@ -96,7 +96,7 @@ Para testar a interface sem nenhuma chave de modelo, use `LLM_PROVIDER=mock`. O 
 npm test
 ```
 
-Os 17 testes automatizados usam um provedor de modelo falso (servidor HTTP compatível com OpenAI) e um agente simulado; não precisam de chave nem de internet. Cobrem: configuração, presets de modelo (incluindo a disponibilidade do Qwen por provedor), login/sessão/logout/CSRF/bloqueio, chat, memória entre conversas, resumo automático, ferramentas com confirmação, recusa, falha do agente, erros do provedor, backend libSQL (o mesmo usado pelo Turso), sanitização do Markdown, classificador de risco e as instruções do prompt de sistema e das notas internas de ação.
+Os testes automatizados usam um provedor de modelo falso (servidor HTTP compatível com OpenAI) e um agente simulado; não precisam de chave nem de internet. Cobrem: configuração, presets de modelo (incluindo a disponibilidade do Qwen por provedor), login/sessão/logout/CSRF/bloqueio, chat, memória entre conversas, resumo automático, ferramentas com confirmação, recusa, falha do agente, erros do provedor, backend libSQL (o mesmo usado pelo Turso), sanitização do Markdown, classificador de risco e as instruções do prompt de sistema e das notas internas de ação.
 
 Teste ponta a ponta com o agente real em Linux (opcional, precisa do Go 1.22+):
 
@@ -260,6 +260,7 @@ O botão de clipe na caixa de mensagem aceita **PDF, imagem, vídeo e texto** (t
 | `executar_comando` | PC, PowerShell na pasta de trabalho | Só quando o classificador marca como perigoso |
 | `apagar_arquivo` | PC, dentro da pasta de trabalho | **Sempre** |
 | `instalar_pacote` | PC, `winget`, `pip`, `npm` ou `choco` | **Sempre** |
+| `melhorar_codigo` | Servidor (o próprio código do DF Agent) | **Sempre** |
 
 ### Como funciona a confirmação
 
@@ -275,6 +276,23 @@ O que o classificador considera perigoso em `executar_comando` (lista sujeita a 
 
 **Importante:** o classificador é uma heurística, não uma barreira de segurança completa. Um comando fora da lista executa sozinho, inclusive operações que podem causar dano por acidente (por exemplo, um script Python que apaga arquivos). As travas reais são: o token do agente, a pasta de trabalho restrita, a confirmação das ações marcadas, os privilégios normais do usuário e o bom senso de revisar os cards. Use o agente somente na sua máquina e com o que você pretende executar.
 
+### Auto-melhoria com segurança
+
+Quando o Danilo pede pelo chat para o DF Agent melhorar o próprio código, o modelo usa a ferramenta `melhorar_codigo` (roda no servidor, não precisa do agente do PC ligado). O fluxo é:
+
+1. O servidor valida os caminhos e cria um card de confirmação com uma frase simples (ex.: "Melhorar o próprio DF Agent: <o que muda> (1 arquivo; faz backup antes e só publica se os testes passarem)."). Nada é alterado nem publicado antes do clique em **Confirmar**.
+2. Ao confirmar, o servidor primeiro faz uma **cópia de segurança** do código atual em `DATA_DIR/backups/auto-melhoria/<data>/`: a pasta `arquivos/` tem o estado anterior, com `manifesto.json` e `COMO-RESTAURAR.txt`. Ficam guardados os 10 backups mais recentes.
+3. As alterações são aplicadas numa **cópia de trabalho** (`DATA_DIR/auto-melhoria/trabalho-...`), nunca no código em uso.
+4. O servidor roda os testes do projeto nessa cópia (`npm test` por padrão; `SELF_TEST_CMD` e `SELF_TEST_TIMEOUT_MS` ajustam).
+5. **Só se todos os testes passarem** o servidor publica no GitHub: cria um commit na branch (`SELF_GITHUB_BRANCH`, padrão `main`) do repositório `SELF_GITHUB_REPO` (padrão `danilloia59-source/df-agent`) pela API do GitHub e atualiza a referência (push). O Render com deploy automático reimplanta o serviço com o commit novo.
+6. Se algum teste falhar (ou se aplicar a alteração não der certo), a cópia é descartada, nada é publicado, o código atual continua igual e o chat mostra em linguagem simples o que foi tentado, quais testes falharam e onde está o backup. O card fica como **Falhou**.
+
+O resultado no chat sempre traz: o que mudou, os arquivos, o resultado dos testes, o commit publicado (ou o motivo de não publicar) e a pasta do backup.
+
+**Credencial necessária:** `GITHUB_TOKEN` no Render (Environment) com permissão de escrita no repositório (token fine-grained com **Contents: Read and write**, ou token clássico com `repo`). Sem esse token o fluxo ainda faz o backup, aplica na cópia e roda os testes, mas não publica: o chat avisa que falta `GITHUB_TOKEN` e que o valor deve ser colocado no Render, sem pedir para colar segredo na conversa. Se o código no Render tiver `git` e `node_modules`, o padrão `SELF_REPO_DIR` (a pasta do projeto) já funciona; para apontar outra pasta com o código, use `SELF_REPO_DIR`.
+
+**Proteções:** a auto-melhoria só altera arquivos de `src/`, `public/`, `docs/`, `agent/` (fontes de texto), `README.md`, `RELATORIO.md` e `.env.example`. São **proibidos** `tests/`, `package.json`, `package-lock.json`, `Dockerfile`, `docker-compose.yml`, `render.yaml`, `deploy.sh`, `.github/` e binários, para o modelo não conseguir enfraquecer os testes nem mudar o jeito de rodar ou publicar. O backup no servidor fica no disco do Render, que no plano free é apagado quando o serviço dorme ou é reimplantado; o histórico do GitHub (o commit da melhoria) é a cópia permanente para voltar atrás com `git revert`.
+
 ### Limites do agente no PC
 
 - Só aceita caminhos relativos dentro da pasta de trabalho. Bloqueia `..`, caminhos absolutos, letras de unidade (`C:`), links simbólicos e nomes com caracteres de controle.
@@ -284,7 +302,7 @@ O que o classificador considera perigoso em `executar_comando` (lista sujeita a 
 - **Comando longo sem derrubar o agente:** o agente continua fazendo poll enquanto executa. O site mostra "Comando em andamento" e o botão **Cancelar comando** aparece no topo; ele chama `POST /api/agente/cancelar`, o agente mata o processo e o chat recebe o aviso de cancelamento em vez de "Agente offline".
 - O agente roda como usuário comum. Ele não eleva privilégios sozinho. Alguns instaladores via `winget` podem pedir elevação ou abrir uma janela própria do instalador; se isso acontecer, o agente reporta o resultado do jeito que vier.
 - `pesquisar_web` usa o Bing RSS (gratuito, sem chave) e, como alternativa, o DuckDuckGo Instant Answer. Se você definir `TAVILY_API_KEY`, usa o Tavily primeiro. Resultados mudam conforme a internet do servidor.
-- `consultar_github` é somente leitura: dados do repositório, listar pasta, ler arquivo e listar issues abertas. Repositórios públicos funcionam sem chave; `GITHUB_TOKEN` opcional libera privados e aumenta o limite de requisições. O agente não cria issues, não faz push e não altera repositórios.
+- `consultar_github` é somente leitura: dados do repositório, listar pasta, ler arquivo e listar issues abertas. Repositórios públicos funcionam sem chave; `GITHUB_TOKEN` opcional libera privados e aumenta o limite de requisições. Essa ferramenta não cria issues, não faz push e não altera repositórios; a única escrita no GitHub é a publicação da auto-melhoria depois do card confirmado e dos testes passando.
 
 ## 5. Agente no PC (Windows)
 

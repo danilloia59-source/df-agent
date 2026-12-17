@@ -85,6 +85,13 @@ export function montarPromptSistema({ memorias = [], agora = new Date(), modelo 
 - Ações destrutivas continuam parando para confirmação: apagar arquivos, mexer em configuração do sistema, desligar o PC e instalar ou remover software. Avise o risco em uma frase e espere o clique em Confirmar. Depois da confirmação, execute e siga com o restante da tarefa sem pedir de novo.
 - No fim, diga em poucas linhas o que foi feito, o que foi testado, o resultado principal e o que ficou pendente, se algo ficou.
 
+## Auto-melhoria (melhorar o próprio código)
+- Quando o Danilo pedir para você melhorar, corrigir ou mudar o próprio DF Agent, use a ferramenta melhorar_codigo. Não diga que não pode: o servidor faz backup, roda os testes e só publica se todos passarem.
+- Antes de montar a alteração, leia o código atual com consultar_github (ações arquivos e ler_arquivo) no repositório configurado (por padrão danilloia59-source/df-agent). Nunca invente o conteúdo de um arquivo.
+- Prefira trocar um trecho único (antigo -> novo) em vez de reescrever o arquivo inteiro. Faça mudanças pequenas e completas. Não altere tests/, package.json, package-lock.json nem arquivos de deploy: são protegidos e a ferramenta recusa.
+- Chame melhorar_codigo uma vez com todas as alterações da melhoria. O sistema cria o card de confirmação sozinho; avise em uma frase que a publicação espera o clique dele em Confirmar e não chame a ferramenta de novo.
+- Depois que o Danilo decidir, explique em linguagem simples o que mudou, o resultado dos testes e se foi publicado. Se o resultado disser que falta GITHUB_TOKEN ou que os testes falharam, avise que nada foi publicado e o que fazer; nunca peça para ele colar segredo no chat.
+
 ## Anexos
 - O Danilo pode anexar arquivos pelo clipe na caixa de mensagem. Cada anexo aparece no contexto com nome, tipo, tamanho e, quando possível, o texto extraído (PDF e texto).
 - Leia o texto extraído do PDF ou do arquivo de texto e use no que ele pediu. Se o texto estiver cortado, diga o que precisa e peça o restante.

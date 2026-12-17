@@ -182,7 +182,78 @@ export const DEFINICOES_FERRAMENTAS = [
       ),
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'melhorar_codigo',
+      description:
+        'Propõe uma melhoria no próprio código do DF Agent. Use somente quando o Danilo pedir para melhorar, corrigir ou mudar o próprio DF Agent. Antes de chamar, leia os arquivos atuais com consultar_github. Cada alteração troca um trecho único (antigo -> novo) ou o arquivo inteiro (conteudo). O servidor faz backup, aplica numa cópia, roda os testes e só publica no GitHub se todos passarem; a publicação sempre pede confirmação no card. Não altere tests/, package.json, package-lock.json nem arquivos de deploy.',
+      parameters: obj(
+        {
+          resumo: { type: 'string', description: 'Frase curta e simples, em português, dizendo o que muda para o Danilo.' },
+          mensagemCommit: { type: 'string', description: 'Mensagem curta do commit (opcional).' },
+          alteracoes: {
+            type: 'array',
+            description: 'Lista de arquivos a alterar (1 a 15).',
+            items: obj(
+              {
+                caminho: { type: 'string', description: 'Caminho relativo no repositório, ex.: src/chat.js.' },
+                antigo: { type: 'string', description: 'Trecho exato e único que existe hoje no arquivo (para trocar um trecho).' },
+                novo: { type: 'string', description: 'Texto novo que substitui o trecho antigo.' },
+                conteudo: { type: 'string', description: 'Conteúdo completo do arquivo (para criar ou substituir o arquivo inteiro).' },
+              },
+              ['caminho'],
+            ),
+          },
+        },
+        ['resumo', 'alteracoes'],
+      ),
+    },
+  },
 ];
+
+// Regras de quais arquivos a auto-melhoria pode alterar. O modelo NÃO pode
+// mexer em testes, dependências nem arquivos de deploy, para não conseguir
+// "passar" nos testes enfraquecendo-os ou mudando o jeito de rodar.
+const ARQUIVOS_DE_CODIGO_PROTEGIDOS = new Set([
+  'package.json',
+  'package-lock.json',
+  'Dockerfile',
+  'docker-compose.yml',
+  'render.yaml',
+  'deploy.sh',
+  '.gitignore',
+  '.env',
+  '.env.local',
+]);
+const PASTAS_DE_CODIGO_PROTEGIDAS = new Set(['tests', '.github', 'node_modules', 'data', 'dist', 'backups', 'scripts']);
+
+export function validarCaminhoDeCodigo(caminho) {
+  const bruto = String(caminho || '').trim().replace(/\\/g, '/');
+  if (!bruto) throw new Error('Informe o caminho do arquivo.');
+  if (bruto.length > 200) throw new Error('Caminho muito longo.');
+  if (bruto.startsWith('/') || /^[A-Za-z]:/.test(bruto)) throw new Error('Use um caminho relativo ao repositório, sem barra no início.');
+  const partes = bruto.split('/');
+  if (partes.some((p) => p === '' || p === '.' || p === '..')) throw new Error('Caminho inválido. Não use ".." nem barras repetidas.');
+  const limpo = partes.join('/');
+  if (PASTAS_DE_CODIGO_PROTEGIDAS.has(partes[0])) {
+    throw new Error(`A pasta ${partes[0]}/ é protegida e não pode ser alterada pela auto-melhoria. Só o Danilo mexe nela.`);
+  }
+  if (ARQUIVOS_DE_CODIGO_PROTEGIDOS.has(limpo)) {
+    throw new Error(`O arquivo ${limpo} é protegido e não pode ser alterado pela auto-melhoria.`);
+  }
+  const pastasPermitidas = ['src', 'public', 'docs', 'agent'];
+  const arquivosRaizPermitidos = ['README.md', 'RELATORIO.md', '.env.example'];
+  const permitido = pastasPermitidas.includes(partes[0]) || arquivosRaizPermitidos.includes(limpo);
+  if (!permitido) throw new Error(`A auto-melhoria só pode alterar arquivos em src/, public/, docs/, agent/ ou README.md, RELATORIO.md e .env.example (pedido: ${limpo}).`);
+  if (partes[0] === 'agent' && !/^agent\/[A-Za-z0-9_.-]+\.(go|ps1|sh|txt|md)$/i.test(limpo)) {
+    throw new Error('Arquivo protegido: em agent/ a auto-melhoria só altera fontes de texto (.go, .ps1, .sh, .txt, .md).');
+  }
+  if (!/\.(js|mjs|css|html|md|go|txt|ps1|sh|svg)$/i.test(limpo) && limpo !== '.env.example') {
+    throw new Error('Tipo de arquivo não permitido na auto-melhoria. Use código ou texto (.js, .mjs, .css, .html, .md, .go, .txt, .ps1, .sh, .svg).');
+  }
+  return limpo;
+}
 
 function textoObrigatorio(valor, nome, max = 2000) {
   if (typeof valor !== 'string' || !valor.trim()) throw new Error(`O campo "${nome}" é obrigatório.`);
@@ -238,6 +309,37 @@ export function validarArgumentos(nome, args) {
       }
       const caminho = typeof a.caminho === 'string' ? a.caminho.trim().slice(0, 300) : '';
       return { repo, acao, caminho };
+    }
+    case 'melhorar_codigo': {
+      const resumo = textoObrigatorio(a.resumo, 'resumo', 300);
+      const mensagemCommit = typeof a.mensagemCommit === 'string' ? a.mensagemCommit.trim().slice(0, 200) : '';
+      if (!Array.isArray(a.alteracoes) || a.alteracoes.length === 0) {
+        throw new Error('Informe pelo menos uma alteração em "alteracoes".');
+      }
+      if (a.alteracoes.length > 15) throw new Error('Alterações demais de uma vez (limite de 15 arquivos por melhoria).');
+      let total = 0;
+      const vistas = new Set();
+      const alteracoes = a.alteracoes.map((item, indice) => {
+        const alt = item && typeof item === 'object' && !Array.isArray(item) ? item : {};
+        const caminho = validarCaminhoDeCodigo(alt.caminho);
+        if (vistas.has(caminho)) throw new Error(`O arquivo ${caminho} aparece mais de uma vez nas alterações.`);
+        vistas.add(caminho);
+        if (typeof alt.conteudo === 'string') {
+          if (!alt.conteudo.trim()) throw new Error(`O conteúdo de ${caminho} está vazio.`);
+          if (alt.conteudo.includes('\u0000')) throw new Error(`O conteúdo de ${caminho} parece binário.`);
+          total += alt.conteudo.length;
+          return { caminho, conteudo: alt.conteudo };
+        }
+        if (typeof alt.antigo === 'string' && alt.antigo && typeof alt.novo === 'string') {
+          if (alt.antigo === alt.novo) throw new Error(`A alteração ${indice + 1} em ${caminho} não muda nada.`);
+          if (alt.antigo.includes('\u0000') || alt.novo.includes('\u0000')) throw new Error(`A alteração em ${caminho} parece binária.`);
+          total += alt.antigo.length + alt.novo.length;
+          return { caminho, antigo: alt.antigo, novo: alt.novo };
+        }
+        throw new Error(`A alteração ${indice + 1} (${caminho}) precisa de "conteudo" ou de "antigo" e "novo".`);
+      });
+      if (total > 160_000) throw new Error('As alterações são grandes demais de uma vez (limite de 160.000 caracteres).');
+      return { resumo, ...(mensagemCommit ? { mensagemCommit } : {}), alteracoes };
     }
     default:
       throw new Error(`Ferramenta desconhecida: ${nome}`);
@@ -322,6 +424,17 @@ export function avaliarRisco(nome, args, { workspace = '' } = {}) {
       descricao: `Instalar o pacote ${args.pacote} no PC (usando ${nomes[args.gerenciador] || args.gerenciador}).`,
     };
   }
+  if (nome === 'melhorar_codigo') {
+    const n = Array.isArray(args.alteracoes) ? args.alteracoes.length : 0;
+    const resumo = String(args.resumo || '').trim() || 'melhoria no código';
+    return {
+      exigir: true,
+      categoria: 'auto_melhoria',
+      risco: 'alto',
+      motivo: 'Alterar o próprio código muda o DF Agent. O servidor faz backup, roda os testes e só publica se todos passarem.',
+      descricao: `Melhorar o próprio DF Agent: ${resumo} (${n} arquivo${n === 1 ? '' : 's'}; faz backup antes e só publica se os testes passarem).`,
+    };
+  }
   if (nome === 'executar_comando') {
     const classe = classificarComando(args.comando);
     if (!classe) return { exigir: false };
@@ -345,6 +458,7 @@ export function rotuloFerramenta(nome) {
       listar_arquivos: 'Listar arquivos no PC',
       escrever_arquivo: 'Escrever arquivo no PC',
       apagar_arquivo: 'Apagar arquivo no PC',
+      melhorar_codigo: 'Melhorar o próprio código',
       instalar_pacote: 'Instalar pacote no PC',
       pesquisar_web: 'Pesquisar na web',
       consultar_github: 'Consultar GitHub',
