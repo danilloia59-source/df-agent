@@ -809,6 +809,13 @@ function criarBolha(mensagem) {
     artigo.appendChild(corpo);
   }
   if (anexos.length) artigo.appendChild(criarBlocoAnexos(anexos));
+  if (!ehUsuario && mensagem.resumo) {
+    const resumo = criar('div', 'resumo-tarefa');
+    const corpoResumo = criar('div', 'resumo-corpo markdown');
+    corpoResumo.innerHTML = renderizarMarkdown(String(mensagem.resumo));
+    resumo.appendChild(corpoResumo);
+    artigo.appendChild(resumo);
+  }
   return artigo;
 }
 

@@ -20,6 +20,7 @@ const SCHEMA = [
     conversa_id TEXT NOT NULL,
     papel TEXT NOT NULL,
     conteudo TEXT NOT NULL,
+    resumo TEXT,
     criada_em INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_mensagens_conversa ON mensagens(conversa_id, criada_em)`,
@@ -132,6 +133,16 @@ export async function abrirBanco(config) {
 
   const get = async (sql, args = []) => (await all(sql, args))[0] ?? null;
 
+  // Bancos já existentes (sqlite/Turso) ganham a coluna nova sem perder dados.
+  try {
+    const colunas = await all('PRAGMA table_info(mensagens)');
+    if (!colunas.some((c) => c.name === 'resumo')) {
+      await run('ALTER TABLE mensagens ADD COLUMN resumo TEXT');
+    }
+  } catch {
+    /* se o PRAGMA não estiver disponível, o CREATE TABLE acima já cobre bancos novos */
+  }
+
   return {
     backend,
     all,
@@ -206,21 +217,23 @@ export async function abrirBanco(config) {
     // ------------------------------------------------------------ mensagens
     async listarMensagens(conversaId) {
       return all(
-        'SELECT id, papel, conteudo, criada_em FROM mensagens WHERE conversa_id = ? ORDER BY criada_em ASC, rowid ASC',
+        'SELECT id, papel, conteudo, resumo, criada_em FROM mensagens WHERE conversa_id = ? ORDER BY criada_em ASC, rowid ASC',
         [conversaId],
       );
     },
-    async adicionarMensagem(conversaId, papel, conteudo, ts = agoraMs()) {
+    async adicionarMensagem(conversaId, papel, conteudo, ts = agoraMs(), resumo = null) {
       const id = randomUUID();
-      await run('INSERT INTO mensagens (id, conversa_id, papel, conteudo, criada_em) VALUES (?, ?, ?, ?, ?)', [
+      const resumoLimpo = typeof resumo === 'string' && resumo.trim() ? resumo.trim() : null;
+      await run('INSERT INTO mensagens (id, conversa_id, papel, conteudo, resumo, criada_em) VALUES (?, ?, ?, ?, ?, ?)', [
         id,
         conversaId,
         papel,
         conteudo,
+        resumoLimpo,
         ts,
       ]);
       await run('UPDATE conversas SET atualizada_em = ? WHERE id = ?', [ts, conversaId]);
-      return { id, conversa_id: conversaId, papel, conteudo, criada_em: ts };
+      return { id, conversa_id: conversaId, papel, conteudo, resumo: resumoLimpo, criada_em: ts };
     },
     async contarMensagens(conversaId) {
       const linha = await get('SELECT COUNT(*) AS total FROM mensagens WHERE conversa_id = ?', [conversaId]);

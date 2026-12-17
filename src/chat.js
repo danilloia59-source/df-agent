@@ -18,6 +18,7 @@ import { AgenteOfflineError } from './agent-hub.js';
 import { executarAutoMelhoria } from './auto-melhoria.js';
 import { limitarHistorico, podarResultadosAntigos } from './contexto.js';
 import { blocoParaModeloAnexo } from './anexos.js';
+import { montarResumoDaTarefa } from './resumoTarefa.js';
 
 const LIMITE_RESULTADO = 12_000;
 const RESUMO_MAX_TOKENS = 600;
@@ -136,9 +137,28 @@ export function criarMotorChat({ config, store, llm, hub, logger = console }) {
     return [{ role: 'system', content: sistema }, ...historico];
   }
 
-  async function salvarResposta(conversaId, conteudo) {
+  async function salvarResposta(conversaId, conteudo, resumo = '') {
     const texto = String(conteudo || '').trim() || 'Certo.';
-    return store.adicionarMensagem(conversaId, 'assistant', texto);
+    return store.adicionarMensagem(conversaId, 'assistant', texto, Date.now(), resumo || null);
+  }
+
+  // Passo correspondente a uma ação decidida no card (confirmada ou recusada),
+  // para o resumo do fim da tarefa continuar a partir dela.
+  function passoDaAcaoDecidida(acao, { aprovada, statusFinal = 'executada', resultado = '' }) {
+    let args = {};
+    try {
+      args = JSON.parse(acao.argumentos || '{}');
+    } catch {
+      args = {};
+    }
+    return {
+      ferramenta: acao.ferramenta,
+      args,
+      ok: aprovada && statusFinal === 'executada',
+      erro: aprovada && statusFinal !== 'executada' ? resultado : '',
+      recusado: !aprovada,
+      resumo: args.resumo || '',
+    };
   }
 
   async function executarFerramentaSegura(nome, args, { conversaId }) {
@@ -173,10 +193,11 @@ export function criarMotorChat({ config, store, llm, hub, logger = console }) {
     throw new Error(`Ferramenta não permitida: ${nome}`);
   }
 
-  async function turnoComModelo(conversaId, { notaInterna = null } = {}) {
+  async function turnoComModelo(conversaId, { notaInterna = null, passosIniciais = [] } = {}) {
     const mensagens = await montarMensagensBase(conversaId);
     if (notaInterna) mensagens.push({ role: 'user', content: notaInterna });
 
+    const passos = [...passosIniciais];
     const maxPassos = config.maxPassos;
     for (let passo = 0; passo < maxPassos; passo++) {
       // Em tarefas longas, encurta resultados antigos para não estourar o contexto.
@@ -188,7 +209,8 @@ export function criarMotorChat({ config, store, llm, hub, logger = console }) {
       });
 
       if (!resposta.toolCalls || resposta.toolCalls.length === 0) {
-        const mensagem = await salvarResposta(conversaId, resposta.content);
+        const resumo = montarResumoDaTarefa({ passos, maxPassos });
+        const mensagem = await salvarResposta(conversaId, resposta.content, resumo);
         await gerarResumoSeNecessario(conversaId);
         return { mensagem, acaoPendente: null };
       }
@@ -204,12 +226,14 @@ export function criarMotorChat({ config, store, llm, hub, logger = console }) {
       });
 
       let acaoPendente = null;
+      let passoPendente = null;
 
       for (const tc of resposta.toolCalls) {
         let args;
         try {
           args = validarArgumentos(tc.name, extrairArgs(tc));
         } catch (erro) {
+          passos.push({ ferramenta: tc.name, args: {}, ok: false, erro: `argumentos inválidos: ${erro.message}` });
           mensagens.push({ role: 'tool', tool_call_id: tc.id, content: `ERRO: ${erro.message}` });
           continue;
         }
@@ -219,11 +243,13 @@ export function criarMotorChat({ config, store, llm, hub, logger = console }) {
         if (risco.exigir) {
           // A auto-melhoria roda no servidor; só ferramentas do PC exigem agente online.
           if (FERRAMENTAS_AGENTE.has(tc.name) && !hub.estaOnline()) {
+            const textoOffline =
+              'o agente do PC está offline, então a ação não foi criada nem executada. Avise o Danilo para iniciar o DF Agent no Windows. Não diga que a ação está aguardando confirmação.';
+            passos.push({ ferramenta: tc.name, args, ok: false, erro: textoOffline });
             mensagens.push({
               role: 'tool',
               tool_call_id: tc.id,
-              content:
-                'ERRO: o agente do PC está offline, então a ação não foi criada nem executada. Avise o Danilo para iniciar o DF Agent no Windows. Não diga que a ação está aguardando confirmação.',
+              content: `ERRO: ${textoOffline}`,
             });
             continue;
           }
@@ -235,31 +261,38 @@ export function criarMotorChat({ config, store, llm, hub, logger = console }) {
             risco: risco.risco,
             categoria: risco.categoria,
           });
+          passoPendente = { ferramenta: tc.name, args, ok: false, pendente: true, resumo: args.resumo || '' };
           break;
         }
 
         try {
           const resultado = await executarFerramentaSegura(tc.name, args, { conversaId });
+          passos.push({ ferramenta: tc.name, args, ok: true });
           mensagens.push({ role: 'tool', tool_call_id: tc.id, content: truncar(resultado, LIMITE_RESULTADO) });
         } catch (erro) {
           const texto = erro?.name === 'AgenteOfflineError' ? erro.message : erro?.message || 'falha desconhecida';
+          passos.push({ ferramenta: tc.name, args, ok: false, erro: texto });
           mensagens.push({ role: 'tool', tool_call_id: tc.id, content: `ERRO: ${texto}` });
         }
       }
 
       if (acaoPendente) {
+        if (passoPendente) passos.push(passoPendente);
         const conteudo =
           (resposta.content || '').trim() ||
           'Vou precisar da sua confirmação antes de continuar. Confira a ação abaixo e clique em **Confirmar** ou **Recusar**.';
-        const mensagem = await salvarResposta(conversaId, conteudo);
+        const resumo = montarResumoDaTarefa({ passos, maxPassos });
+        const mensagem = await salvarResposta(conversaId, conteudo, resumo);
         await gerarResumoSeNecessario(conversaId);
         return { mensagem, acaoPendente };
       }
     }
 
+    const resumoLimite = montarResumoDaTarefa({ passos, limiteAtingido: true, maxPassos });
     const mensagem = await salvarResposta(
       conversaId,
       `Atingi o limite de ${maxPassos} passos desta tarefa sem chegar ao fim. Nada do que apareceu acima foi inventado; se alguma ação foi executada, ela já aconteceu de verdade. Para ir além, aumente CHAT_MAX_STEPS no servidor ou peça para eu continuar de onde parei.`,
+      resumoLimite,
     );
     await gerarResumoSeNecessario(conversaId);
     return { mensagem, acaoPendente: null };
@@ -384,8 +417,9 @@ export function criarMotorChat({ config, store, llm, hub, logger = console }) {
       if (!ok) throw new ErroConflito('Esta ação já foi decidida.');
       const atualizada = await store.obterAcao(acaoId);
       const nota = montarNotaInternaAcao({ acao: atualizada, resultado: 'Ação recusada pelo Danilo.', aprovada: false });
+      const passoRecusado = passoDaAcaoDecidida(atualizada || acao, { aprovada: false });
       try {
-        await turnoComModelo(acao.conversa_id, { notaInterna: nota });
+        await turnoComModelo(acao.conversa_id, { notaInterna: nota, passosIniciais: [passoRecusado] });
       } catch (erro) {
         logger.warn?.(`[acao] falha ao continuar após recusa: ${erro?.message || erro}`);
         await salvarResposta(acao.conversa_id, 'Tudo bem, não executei nada. Se quiser, posso tentar de outra forma.');
@@ -445,8 +479,9 @@ export function criarMotorChat({ config, store, llm, hub, logger = console }) {
         ? montarNotaInternaAcao({ acao: atualizada, resultado: resultadoTexto, aprovada: true })
         : montarNotaFalhaAcao({ acao: atualizada, erro: resultadoTexto });
 
+    const passoAcao = passoDaAcaoDecidida(atualizada || acao, { aprovada: true, statusFinal, resultado: resultadoTexto });
     try {
-      await turnoComModelo(acao.conversa_id, { notaInterna: nota });
+      await turnoComModelo(acao.conversa_id, { notaInterna: nota, passosIniciais: [passoAcao] });
     } catch (erro) {
       logger.warn?.(`[acao] falha ao continuar após execução: ${erro?.message || erro}`);
       const fallback =

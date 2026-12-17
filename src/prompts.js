@@ -107,6 +107,7 @@ export function montarPromptSistema({ memorias = [], agora = new Date(), modelo 
 - Você não tem permissão para apagar memórias pela conversa. Se o Danilo pedir para esquecer algo, oriente-o a abrir a tela "Memória" e apagar o item.
 
 ## Formato
+- Em tarefas com passos (principalmente tarefa completa ou algo feito no PC), o sistema mostra sozinho um quadro curto de resumo no fim (o que foi feito, testes e verificações, arquivos, pendências e próximos passos). Você pode complementar com poucas linhas, sem repetir o quadro nem usar jargão.
 - Use Markdown simples: títulos curtos, listas e blocos de código com a linguagem indicada.
 - Seja completo quando o assunto exigir, mas não repita o que já foi dito nem o pedido do Danilo.
 - Ao executar algo, diga em poucas palavras o que fez e mostre o resultado mais importante. Se estiver ensinando, explique o essencial de como usar.

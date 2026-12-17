@@ -293,6 +293,12 @@ O resultado no chat sempre traz: o que mudou, os arquivos, o resultado dos teste
 
 **Proteções:** a auto-melhoria só altera arquivos de `src/`, `public/`, `docs/`, `agent/` (fontes de texto), `README.md`, `RELATORIO.md` e `.env.example`. São **proibidos** `tests/`, `package.json`, `package-lock.json`, `Dockerfile`, `docker-compose.yml`, `render.yaml`, `deploy.sh`, `.github/` e binários, para o modelo não conseguir enfraquecer os testes nem mudar o jeito de rodar ou publicar. O backup no servidor fica no disco do Render, que no plano free é apagado quando o serviço dorme ou é reimplantado; o histórico do GitHub (o commit da melhoria) é a cópia permanente para voltar atrás com `git revert`.
 
+### Resumo no fim de cada tarefa
+
+Quando um turno usa ferramentas (tarefa completa, tarefa no PC, auto-melhoria ou uma ação confirmada no card), o próprio servidor monta um resumo curto a partir dos passos que executou, sem depender de o modelo lembrar. O resumo fica guardado no campo `resumo` da mensagem final (coluna nova `mensagens.resumo`, criada sozinha em bancos já existentes) e aparece no chat num quadro logo abaixo da resposta.
+
+O quadro traz, em linguagem simples: **Feito**, **Testes e verificações** (testes reconhecidos como `npm test`, `node --test`, `pytest`, `go test` etc. e comandos/leituras no PC), **Arquivos criados ou alterados** (criados/alterados, apagados ou código do DF Agent publicado), **Falhou, foi recusado ou ficou pendente** e **Próximos passos** quando faz sentido (ação aguardando confirmação, PC offline, falta de `GITHUB_TOKEN`, tarefa recusada ou parada no limite de passos). Em turno simples com um passo só, o resumo é uma linha (`**Resumo:** ...`); em pergunta sem ferramenta, não aparece resumo. O modelo pode complementar com um texto curto, e o prompt pede que ele não repita o quadro. A resposta do modelo e o histórico enviado a ele não são alterados pelo resumo.
+
 ### Limites do agente no PC
 
 - Só aceita caminhos relativos dentro da pasta de trabalho. Bloqueia `..`, caminhos absolutos, letras de unidade (`C:`), links simbólicos e nomes com caracteres de controle.

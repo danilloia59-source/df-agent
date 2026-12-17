@@ -800,6 +800,38 @@ button {
   display: none;
 }
 
+/* ------------------------------------------------ resumo da tarefa */
+.resumo-tarefa {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-left: 3px solid var(--primaria, #2563eb);
+  border-radius: 8px;
+  background: var(--superficie-2, #f1f5f9);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.resumo-corpo > :first-child {
+  margin-top: 0;
+}
+
+.resumo-corpo > :last-child {
+  margin-bottom: 0;
+}
+
+.resumo-corpo p {
+  margin: 4px 0 8px;
+}
+
+.resumo-corpo ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
+.resumo-corpo li {
+  margin: 2px 0;
+}
+
 /* ------------------------------------------------ anexos do chat */
 .btn-anexar {
   flex-shrink: 0;

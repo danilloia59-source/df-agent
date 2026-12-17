@@ -74,7 +74,7 @@ function parseCookies(cabecalho = '') {
 }
 
 function mapearMensagem(m) {
-  return { id: m.id, papel: m.papel, conteudo: m.conteudo, criadaEm: m.criada_em };
+  return { id: m.id, papel: m.papel, conteudo: m.conteudo, resumo: m.resumo || '', criadaEm: m.criada_em };
 }
 
 function mapearMemoria(m) {
