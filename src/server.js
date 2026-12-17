@@ -149,7 +149,7 @@ export async function criarServidor(config, { logger = console } = {}) {
   await store.limparSessoesExpiradas();
   const anexosDir = path.join(config.dataDir, 'anexos');
   await mkdir(anexosDir, { recursive: true });
-  const llm = criarLLM(config, { store });
+  const llm = criarLLM(config, { store, logger });
   const hub = criarHubAgentes({ limiteSaida: config.agenteSaidaMaxChars });
   const motor = criarMotorChat({ config, store, llm, hub, logger });
   const tentativasLogin = new Map();

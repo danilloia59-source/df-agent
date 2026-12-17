@@ -208,7 +208,7 @@ test('seletor: modelo escolhido que falha (cota/erro) avisa no chat e usa o pró
     assert.match(final.conteudo, /Resposta de reserva da Groq\./);
     assert.ok(!final.conteudo.includes(CHAVE_INFERWAY) && !final.conteudo.includes(CHAVE_GROQ));
     assert.equal(r.dados.mensagens.at(-2).conteudo, 'Oi, tudo bem?', 'a mensagem do Danilo continua na conversa');
-    assert.equal(amb.fake.chamadas.length, 1, 'o modelo escolhido é tentado uma vez antes de trocar');
+    assert.equal(amb.fake.chamadas.length, 2, 'cada modelo da Inferway é tentado uma vez antes de trocar');
     assert.equal(fakeGroq.chamadas.length, 1);
     assert.equal(fakeOpen.chamadas.length, 0, 'não chama o próximo quando o primeiro de reserva já deu certo');
 

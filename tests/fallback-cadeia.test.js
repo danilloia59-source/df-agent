@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { carregarConfig } from '../src/config.js';
+import { carregarConfig, opcoesRuntimeLLM } from '../src/config.js';
 import { criarServidor } from '../src/server.js';
 import {
   SENHA_TESTE,
@@ -21,6 +21,7 @@ after(async () => {
 });
 
 const MODELO_SEM_FILTRO = 'qwen/qwen4-35b-a3b-uncensored';
+const MODELO_QWEN38 = 'inferway/qwen3.8-27b-uncensored';
 const CHAVE_INFERWAY = 'chave-inferway-secreta-xyz';
 const CHAVE_GROQ = 'gsk_groq_secreta_xyz';
 const CHAVE_OPENROUTER = 'sk-or-openrouter-secreta-xyz';
@@ -72,10 +73,12 @@ test('fallback: 429 da Inferway (limite diário) cai para a Groq e avisa em uma 
     semSegredo(final.conteudo);
     assert.equal(r.dados.mensagens.at(-2).conteudo, 'Oi, tudo bem?');
 
-    // Ordem: Inferway 1 vez (sem repetir antes de trocar), Groq 1 vez, OpenRouter nem chamado.
-    assert.equal(amb.fake.chamadas.length, 1);
+    // Ordem: qwen4 uma vez, qwen3.8 uma vez, Groq 1 vez, OpenRouter nem chamado.
+    assert.equal(amb.fake.chamadas.length, 2);
     assert.equal(amb.fake.chamadas[0].body.model, MODELO_SEM_FILTRO);
+    assert.equal(amb.fake.chamadas[1].body.model, MODELO_QWEN38);
     assert.equal(amb.fake.chamadas[0].headers.authorization, `Bearer ${CHAVE_INFERWAY}`);
+    assert.equal(amb.fake.chamadas[1].headers.authorization, `Bearer ${CHAVE_INFERWAY}`);
     assert.equal(fakeGroq.chamadas.length, 1);
     assert.equal(fakeGroq.chamadas[0].body.model, 'openai/gpt-oss-120b');
     assert.equal(fakeGroq.chamadas[0].headers.authorization, `Bearer ${CHAVE_GROQ}`);
@@ -108,7 +111,7 @@ test('fallback: Inferway e Groq indisponíveis (429 e 5xx) caem para o OpenRoute
     assert.match(final.conteudo, /Resposta do OpenRouter de reserva\./);
     assert.match(final.conteudo, /Limite da Inferway atingido\. Resposta veio do OpenRouter\./);
     semSegredo(final.conteudo);
-    assert.equal(amb.fake.chamadas.length, 1);
+    assert.equal(amb.fake.chamadas.length, 2, 'qwen4 e qwen3.8 tentados antes da Groq');
     assert.equal(fakeGroq.chamadas.length, 1);
     assert.equal(fakeOpen.chamadas.length, 1);
     assert.equal(fakeOpen.chamadas[0].body.model, 'openrouter/free');
@@ -135,8 +138,8 @@ test('fallback: sem GROQ_API_KEY e OPENROUTER_API_KEY mostra o erro original, se
     assert.ok(!/Nenhum dos modelos disponíveis/.test(r.dados.erro), 'com uma opção só, mantém o erro original');
     assert.ok(!/Resposta veio/.test(r.dados.erro));
     semSegredo(r.dados);
-    // Só o provedor padrão foi chamado (último da fila tenta 2 vezes no 429).
-    assert.equal(amb.fake.chamadas.length, 2);
+    // Só a Inferway foi chamada: qwen4 uma vez e qwen3.8 (último da fila) 2 vezes no 429.
+    assert.equal(amb.fake.chamadas.length, 3);
     const conversa = await cliente.get(`/api/conversas/${conv}`);
     assert.equal(conversa.dados.mensagens.length, 1, 'a mensagem do Danilo fica guardada para tentar de novo');
   } finally {
@@ -254,7 +257,7 @@ test('fallback: escolha manual do seletor tem prioridade; as outras entram como 
     assert.match(final.conteudo, /Resposta da Groq como terceira opção\./);
     assert.match(final.conteudo, /Limite do OpenRouter atingido\. Resposta veio da Groq\./);
     assert.equal(fakeOpen.chamadas.length, 1, 'a escolhida é tentada uma vez antes de trocar');
-    assert.equal(amb.fake.chamadas.length, chamadasQwenAntes + 1);
+    assert.equal(amb.fake.chamadas.length, chamadasQwenAntes + 2, 'qwen4 e qwen3.8 tentados antes da Groq');
     assert.equal(fakeGroq.chamadas.length, chamadasGroqAntes + 1);
     semSegredo(final.conteudo);
   } finally {
@@ -332,5 +335,168 @@ test('fallback: nenhuma chave aparece em log, resposta ou banco, mesmo quando o 
     await fakeGroq.fechar();
     await fakeOpen.fechar();
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+
+test('fallback: 429 no qwen4 cai para o qwen3.8 da Inferway antes da Groq, com a mesma URL e chave', async () => {
+  const fakeGroq = await iniciarFakeLLM(() => texto('Não deveria ser chamada.'));
+  const fakeOpen = await iniciarFakeLLM(() => texto('Não deveria ser chamada.'));
+  const amb = await criarAmbiente({
+    handler: (body) => {
+      if (body.model === MODELO_QWEN38) return texto('Resposta do qwen3.8 da Inferway.');
+      return { __status: 429, __erro: `quota diária do qwen4; key=${CHAVE_INFERWAY}` };
+    },
+    env: envCadeia({ groqUrl: fakeGroq.url, openUrl: fakeOpen.url }),
+  });
+  try {
+    const cliente = criarCliente(amb.base);
+    await cliente.post('/api/login', { senha: SENHA_TESTE });
+    const conv = (await cliente.post('/api/conversas', {})).dados.conversa.id;
+    const r = await cliente.post(`/api/conversas/${conv}/mensagens`, { conteudo: 'Oi.' });
+    assert.equal(r.status, 200);
+    const final = r.dados.mensagens.at(-1);
+    assert.match(final.conteudo, /Resposta do qwen3\.8 da Inferway\./);
+    assert.match(
+      final.conteudo,
+      /Limite da Inferway atingido\. Resposta veio da Inferway \(qwen3\.8-27b-uncensored\)\./,
+    );
+    // O aviso da missão 8 continua com uma única linha, sem duplicar.
+    assert.equal((final.conteudo.match(/\*\*Aviso:\*\*/g) || []).length, 1);
+    assert.equal((final.conteudo.match(/Resposta veio/g) || []).length, 1);
+    semSegredo(final.conteudo);
+
+    // Ordem: qwen4 falha 1 vez, qwen3.8 responde; Groq e OpenRouter nem são chamados.
+    assert.equal(amb.fake.chamadas.length, 2);
+    assert.equal(amb.fake.chamadas[0].body.model, MODELO_SEM_FILTRO);
+    assert.equal(amb.fake.chamadas[1].body.model, MODELO_QWEN38);
+    for (const chamada of amb.fake.chamadas) {
+      assert.equal(chamada.headers.authorization, `Bearer ${CHAVE_INFERWAY}`, 'mesma chave da Inferway');
+    }
+    assert.equal(fakeGroq.chamadas.length, 0, 'qwen3.8 vem antes da Groq');
+    assert.equal(fakeOpen.chamadas.length, 0);
+    semSegredo((await cliente.get(`/api/conversas/${conv}`)).dados);
+  } finally {
+    await amb.fechar();
+    await fakeGroq.fechar();
+    await fakeOpen.fechar();
+  }
+});
+
+test('fallback: se o qwen3.8 também falhar, cai para a Groq e registra o passo/provedor certos', async () => {
+  const fakeGroq = await iniciarFakeLLM(() => texto('Resposta da Groq depois do qwen3.8.'));
+  const fakeOpen = await iniciarFakeLLM(() => texto('Não deveria ser chamada.'));
+  const amb = await criarAmbiente({
+    handler: (body) => {
+      if (body.model === MODELO_QWEN38) return { __status: 503, __erro: 'inferway qwen3.8 overloaded' };
+      return { __status: 429, __erro: 'quota qwen4' };
+    },
+    env: envCadeia({ groqUrl: fakeGroq.url, openUrl: fakeOpen.url }),
+  });
+  try {
+    // Metadado do fallback: qwen4 e qwen3.8 são passos distintos da Inferway.
+    const resposta = await amb.app.llm.chat({ messages: [{ role: 'user', content: 'Oi.' }] });
+    assert.equal(resposta.modelo, 'openai/gpt-oss-120b');
+    assert.equal(resposta.provedor, 'groq');
+    assert.equal(resposta.presetId, 'groq-gpt-oss-120b');
+    assert.equal(resposta.fallback.deProvedor, 'custom');
+    assert.equal(resposta.fallback.deModelo, MODELO_SEM_FILTRO);
+    assert.equal(resposta.fallback.deId, 'qwen-3.8-27b-uncensored');
+    assert.equal(resposta.fallback.paraProvedor, 'groq');
+    assert.equal(resposta.fallback.paraModelo, 'openai/gpt-oss-120b');
+    assert.equal(resposta.fallback.paraId, 'groq-gpt-oss-120b');
+    assert.notEqual(resposta.fallback.deId, resposta.fallback.paraId);
+    assert.match(resposta.fallback.avisoCurto, /^Limite da Inferway atingido\. Resposta veio da Groq\.$/);
+    assert.equal(amb.fake.chamadas.length, 2);
+    assert.deepEqual(
+      amb.fake.chamadas.map((c) => c.body.model),
+      [MODELO_SEM_FILTRO, MODELO_QWEN38],
+    );
+    assert.equal(fakeGroq.chamadas.length, 1);
+    assert.equal(fakeOpen.chamadas.length, 0);
+
+    // Pelo chat, o aviso e a ordem são os mesmos.
+    const cliente = criarCliente(amb.base);
+    await cliente.post('/api/login', { senha: SENHA_TESTE });
+    const conv = (await cliente.post('/api/conversas', {})).dados.conversa.id;
+    const r = await cliente.post(`/api/conversas/${conv}/mensagens`, { conteudo: 'Oi de novo.' });
+    assert.equal(r.status, 200);
+    const final = r.dados.mensagens.at(-1);
+    assert.match(final.conteudo, /Resposta da Groq depois do qwen3\.8\./);
+    assert.match(final.conteudo, /Limite da Inferway atingido\. Resposta veio da Groq\./);
+    assert.equal(amb.fake.chamadas.length, 4);
+    assert.equal(fakeGroq.chamadas.length, 2);
+    assert.equal(fakeOpen.chamadas.length, 0);
+    semSegredo(final.conteudo);
+    semSegredo((await cliente.get(`/api/conversas/${conv}`)).dados);
+  } finally {
+    await amb.fechar();
+    await fakeGroq.fechar();
+    await fakeOpen.fechar();
+  }
+});
+
+test('fallback: sem GROQ_API_KEY e com o qwen3.8 no limite, mostra o erro original da Inferway', async () => {
+  const amb = await criarAmbiente({
+    handler: (body) => ({
+      __status: 429,
+      __erro: body.model === MODELO_QWEN38 ? 'cota diária do qwen3.8 esgotada' : 'cota diária do qwen4 esgotada',
+    }),
+    env: envCadeia({ comGroq: false, comOpen: false }),
+  });
+  try {
+    const cliente = criarCliente(amb.base);
+    await cliente.post('/api/login', { senha: SENHA_TESTE });
+    const conv = (await cliente.post('/api/conversas', {})).dados.conversa.id;
+    const r = await cliente.post(`/api/conversas/${conv}/mensagens`, { conteudo: 'Oi.' });
+    assert.equal(r.status, 502);
+    assert.match(r.dados.erro, /Limite de uso do provedor atingido \(HTTP 429\)/);
+    assert.ok(!/Nenhum dos modelos disponíveis/.test(r.dados.erro), 'sem reserva externa, mantém o erro original');
+    assert.ok(!/Groq|OpenRouter/.test(r.dados.erro));
+    semSegredo(r.dados);
+    // qwen4 falha 1 vez; qwen3.8 é o último e tenta 2 vezes no 429.
+    assert.equal(amb.fake.chamadas.length, 3);
+    assert.deepEqual(
+      amb.fake.chamadas.map((c) => c.body.model),
+      [MODELO_SEM_FILTRO, MODELO_QWEN38, MODELO_QWEN38],
+    );
+    const conversa = await cliente.get(`/api/conversas/${conv}`);
+    assert.equal(conversa.dados.mensagens.length, 1, 'a mensagem do Danilo continua guardada');
+    assert.ok(!/Resposta veio/.test(conversa.dados.mensagens[0].conteudo || ''));
+  } finally {
+    await amb.fechar();
+  }
+});
+
+test('fallback: se o qwen3.8 já é o modelo escolhido, a cadeia não repete o mesmo passo', async () => {
+  const fakeGroq = await iniciarFakeLLM(() => texto('Resposta da Groq com qwen3.8 escolhido.'));
+  const amb = await criarAmbiente({
+    handler: () => ({ __status: 429, __erro: 'quota exceeded' }),
+    env: envCadeia({
+      groqUrl: fakeGroq.url,
+      comOpen: false,
+      extra: { LLM_MODEL: MODELO_QWEN38 },
+    }),
+  });
+  try {
+    const { opcoes } = opcoesRuntimeLLM(amb.config, '');
+    assert.equal(opcoes.filter((o) => o.modelo === MODELO_QWEN38).length, 1, 'qwen3.8 aparece uma vez só');
+    assert.equal(opcoes.filter((o) => o.modelo === MODELO_SEM_FILTRO).length, 0, 'não inclui o qwen4 quando o base é o qwen3.8');
+    assert.ok(opcoes.some((o) => o.id === 'groq-gpt-oss-120b'));
+
+    const cliente = criarCliente(amb.base);
+    await cliente.post('/api/login', { senha: SENHA_TESTE });
+    const conv = (await cliente.post('/api/conversas', {})).dados.conversa.id;
+    const r = await cliente.post(`/api/conversas/${conv}/mensagens`, { conteudo: 'Oi.' });
+    assert.equal(r.status, 200);
+    const final = r.dados.mensagens.at(-1);
+    assert.match(final.conteudo, /Resposta da Groq com qwen3\.8 escolhido\./);
+    assert.match(final.conteudo, /Resposta veio da Groq\./);
+    assert.equal(amb.fake.chamadas.length, 1, 'o qwen3.8 não é tentado duas vezes');
+    assert.equal(amb.fake.chamadas[0].body.model, MODELO_QWEN38);
+    assert.equal(fakeGroq.chamadas.length, 1);
+  } finally {
+    await amb.fechar();
+    await fakeGroq.fechar();
   }
 });

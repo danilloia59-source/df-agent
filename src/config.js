@@ -35,6 +35,11 @@ export const PROVEDORES = {
 };
 
 export const PRESET_QWEN = 'qwen-3.8-27b-uncensored';
+// Modelo extra da Inferway na cadeia de fallback (mesma LLM_BASE_URL e
+// LLM_API_KEY do custom, com cota própria). ID interno diferente do preset.
+export const MODELO_INFERWAY_QWEN38 = 'inferway/qwen3.8-27b-uncensored';
+export const ID_INFERWAY_QWEN38 = 'inferway-qwen3.8-27b-uncensored';
+export const ROTULO_INFERWAY_QWEN38 = 'Inferway (qwen3.8-27b-uncensored)';
 export const MOTIVO_MODELO_INDISPONIVEL = 'modelo não disponível no provedor configurado';
 
 // Presets de modelo conhecidos pelo DF Agent. Os três primeiros usam os
@@ -417,6 +422,35 @@ export function opcoesRuntimeLLM(config, selecionadoId = '') {
       maxTokens: llm.maxTokens,
     });
   }
+  // Segundo modelo sem censura da Inferway: mesma base URL e mesma chave do
+  // provedor custom atual, com cota própria (600 mil tokens/dia). Só entra
+  // quando o custom é da Inferway (ou modelo Qwen uncensored) e ainda não é
+  // esse mesmo modelo — se o qwen3.8 já é o escolhido, não repete o passo.
+  const mesmoModeloQwen38 = (modelo) =>
+    String(modelo || '').trim().toLowerCase() === MODELO_INFERWAY_QWEN38;
+  const temQwen38NoMapa = [...mapa.values()].some((o) => mesmoModeloQwen38(o.modelo) && o.baseUrl === llm.baseUrl);
+  if (
+    llm.provedor === 'custom' &&
+    llm.baseUrl &&
+    llm.apiKey &&
+    !mesmoModeloQwen38(llm.modelo) &&
+    !temQwen38NoMapa &&
+    (modeloPareceQwenUncensored(llm.modelo) || /inferway/i.test(llm.baseUrl))
+  ) {
+    mapa.set(ID_INFERWAY_QWEN38, {
+      id: ID_INFERWAY_QWEN38,
+      nome: 'Inferway Qwen 3.8 27B Uncensored',
+      provedor: 'custom',
+      provedorNome: 'Inferway',
+      baseUrl: llm.baseUrl,
+      modelo: MODELO_INFERWAY_QWEN38,
+      apiKey: llm.apiKey,
+      appUrl: llm.appUrl,
+      timeoutMs: llm.timeoutMs,
+      maxTokens: llm.maxTokens,
+      rotulo: ROTULO_INFERWAY_QWEN38,
+    });
+  }
   if (llm.provedor !== 'openrouter' && llm.openrouter?.apiKey) {
     mapa.set('openrouter-free', {
       id: 'openrouter-free',
@@ -432,7 +466,7 @@ export function opcoesRuntimeLLM(config, selecionadoId = '') {
     });
   }
   const ativoId = mapa.has(ativo.id) ? ativo.id : padrao.id;
-  const ordem = [ativoId, padrao.id, 'groq-gpt-oss-120b', 'openrouter-free'];
+  const ordem = [ativoId, padrao.id, ID_INFERWAY_QWEN38, 'groq-gpt-oss-120b', 'openrouter-free'];
   const vistos = new Set();
   const opcoes = [];
   for (const id of ordem) {

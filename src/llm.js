@@ -216,6 +216,7 @@ export function deveTentarProximo(erro) {
 
 // Nome curto do provedor para o aviso no chat (ex.: Inferway, Groq, OpenRouter).
 function nomeCurtoOpcao(op) {
+  if (op.rotulo) return op.rotulo;
   if (op.provedor === 'groq') return 'Groq';
   if (op.provedor === 'openrouter') return 'OpenRouter';
   if (op.provedor === 'gemini') return 'Gemini';
@@ -279,7 +280,7 @@ function motivoSimples(erro) {
 }
 
 // ------------------------------------------------------------ provedores
-export function criarLLM(config, { store = null } = {}) {
+export function criarLLM(config, { store = null, logger = null } = {}) {
   const llm = config.llm;
   const info = infoPublicaLLM(config);
   // Preset escolhido no seletor do site (salvo no banco em "ajustes").
@@ -333,6 +334,20 @@ export function criarLLM(config, { store = null } = {}) {
     selecionadoId = preset.id;
     if (store) await store.definirAjuste('modelo_preset', preset.id);
     return infoAtual();
+  }
+
+  function log(msg) {
+    try {
+      logger?.log?.(msg);
+    } catch {
+      // logger é opcional; nunca derruba a chamada
+    }
+  }
+
+  function logFalha(op, erro) {
+    const status = Number(erro?.status || 0);
+    const marca = `${op.provedor}/${op.modelo || op.nome}`;
+    log(`[llm] ${marca} falhou${status ? ` HTTP ${status}` : ''} (${motivoSimples(erro)})`);
   }
 
   async function chamarOpenAICompativel(op, payload, { timeoutMs, maxTentativas = 2 } = {}) {
@@ -444,17 +459,30 @@ export function criarLLM(config, { store = null } = {}) {
         // Nos provedores de reserva, tenta uma vez para trocar rápido; o último
         // mantém as duas tentativas para erros passageiros (429/5xx).
         const resposta = await chamarOpenAICompativel(op, payload, { timeoutMs, maxTentativas: ehUltimo ? 2 : 1 });
-        const usado = { ...resposta, presetId: op.id, provedorNome: op.provedorNome, modelo: op.modelo };
+        const usado = {
+          ...resposta,
+          presetId: op.id,
+          provedor: op.provedor,
+          provedorNome: op.provedorNome,
+          modelo: op.modelo,
+        };
         if (i === 0) return usado;
         const deCurto = nomeCurtoOpcao(opcoes[0]);
         const paraCurto = nomeCurtoOpcao(op);
         const causa = primeiroErro || ultimoErro;
+        log(`[llm] fallback: ${opcoes[0].provedor}/${opcoes[0].modelo || opcoes[0].nome} falhou; resposta de ${op.provedor}/${op.modelo || op.nome} (passo ${i + 1} de ${opcoes.length})`);
         return {
           ...usado,
           fallback: {
+            deId: opcoes[0].id,
             de: opcoes[0].nome,
+            deProvedor: opcoes[0].provedor,
+            deModelo: opcoes[0].modelo || '',
             deCurto,
+            paraId: op.id,
             para: op.nome,
+            paraProvedor: op.provedor,
+            paraModelo: op.modelo || '',
             paraCurto,
             motivo: motivoSimples(causa),
             avisoCurto: `${motivoCurto(causa, deCurto)}. Resposta veio ${artigoDo(paraCurto)} ${paraCurto}.`,
@@ -465,11 +493,15 @@ export function criarLLM(config, { store = null } = {}) {
         if (!primeiroErro) primeiroErro = erro;
         ultimoErro = erro;
         ultimoNome = op.nome;
+        logFalha(op, erro);
         // Erro do pedido (400/413, mensagem grande) ou recusa do modelo:
         // não faz fallback; mostra o erro original.
         if (!deveTentarProximo(erro)) throw erro;
         if (ehUltimo) {
-          if (opcoes.length === 1) throw erro;
+          // Se só existem opções da mesma Inferway (ex.: qwen4 e qwen3.8), não
+          // há reserva externa: mostra o erro original do provedor.
+          const soInferway = opcoes.every((o) => o.provedor === 'custom' && o.baseUrl === opcoes[0].baseUrl);
+          if (opcoes.length === 1 || soInferway) throw erro;
           const nomes = opcoes.map((o) => o.nome).join(', ');
           throw new LLMError(`Nenhum dos modelos disponíveis respondeu agora (${nomes}). Último erro (${ultimoNome}): ${erro.message}`, {
             status: erro.status,
