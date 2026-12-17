@@ -233,7 +233,8 @@ A memória fica no banco do servidor (SQLite local ou Turso) e é carregada no p
 - **Entre conversas e sessões:** tudo fica no banco. Ao abrir uma conversa nova, os fatos, preferências, decisões e resumos são incluídos no prompt. O login pode ser refeito ou o servidor reiniciado que a memória continua (desde que o banco seja persistente).
 - **Ver e apagar:** abra **Memória** no menu lateral. Cada item mostra o tipo, o texto e a data; o botão **Apagar** remove na hora. Também dá para adicionar memórias manualmente. O assistente não tem ferramenta para apagar memórias; quem apaga é o Danilo na tela.
 - **Excluir uma conversa** apaga as mensagens, as ações pendentes e o resumo daquela conversa. Fatos, preferências e decisões continuam guardados até serem apagados na tela Memória.
-- Limites de contexto: até 30 mensagens recentes por conversa e cerca de 12.000 caracteres de memória no prompt, para caber nos limites de provedores gratuitos. Memórias mais antigas podem ser omitidas quando o bloco passa do limite.
+- Limites de contexto (conversas longas): o modelo recebe só as últimas `CHAT_HISTORY_LIMIT` mensagens (padrão 20), cada uma cortada em `CHAT_MESSAGE_MAX_CHARS` caracteres (padrão 4.000), com teto total de `CHAT_CONTEXT_MAX_CHARS` caracteres (padrão 24.000), e a resposta é limitada a `CHAT_MAX_TOKENS` tokens (padrão 1.024). As mensagens antigas que saem da janela entram no resumo da conversa antes da chamada, e o modelo é avisado de que houve corte. Cerca de 12.000 caracteres de memória vão no prompt; memórias mais antigas podem ser omitidas.
+- Ajuste fino: todos os valores acima são variáveis de ambiente (veja `.env.example`). Diminua-os se o provedor devolver erro de tamanho (HTTP 413) ou de contexto (HTTP 400).
 
 ## 4. Ferramentas e confirmação
 
@@ -517,6 +518,7 @@ Em qualquer uma das opções, quem cria as contas, gera as chaves e faz o deploy
 | `HTTP 401` do provedor | Chave errada, revogada ou sem permissão. Gere outra e atualize `LLM_API_KEY`. |
 | `HTTP 404` / modelo não encontrado | O ID em `LLM_MODEL` não existe mais na conta. Escolha outro modelo disponível. |
 | `HTTP 429` / limite atingido | Limite gratuito do provedor. Aguarde, troque de modelo/provedor ou reduza o uso de resumos (`SUMMARY_EVERY` maior). |
+| `HTTP 413` ou `HTTP 400` de contexto em conversa longa | O pedido passou do limite do provedor. Diminua `CHAT_HISTORY_LIMIT`, `CHAT_MESSAGE_MAX_CHARS`, `CHAT_CONTEXT_MAX_CHARS` ou `CHAT_MAX_TOKENS` nas variáveis do servidor e reinicie/reimplante. |
 | "Agente offline" no chat | Inicie o DF Agent no PC, confira URL e token no `config.json`, veja o `agent.log`. No Render free, abra o site e espere ~1 min para o serviço acordar. |
 | Instalador diz que o token é curto | Use o `AGENT_TOKEN` completo do servidor (mínimo 16 caracteres). |
 | Agente reinicia toda hora ou não conecta | Veja o fim de `%LOCALAPPDATA%\DFAgent\agent.log`. URL deve começar com `https://` (ou `http://` em teste local) e não ter barras extras no fim. |

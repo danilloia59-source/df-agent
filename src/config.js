@@ -146,6 +146,13 @@ function determinarPresetAtivo(llm) {
   };
 }
 
+function inteiroEnv(valor, padrao, { min = 1, max = Number.MAX_SAFE_INTEGER } = {}) {
+  if (valor === undefined || valor === null || String(valor).trim() === '') return padrao;
+  const n = Number(valor);
+  if (!Number.isFinite(n)) return padrao;
+  return Math.min(max, Math.max(min, Math.floor(n)));
+}
+
 export function carregarEnv(caminho = '.env') {
   try {
     process.loadEnvFile(path.resolve(caminho));
@@ -207,6 +214,10 @@ export function carregarConfig(env = process.env) {
     githubToken: String(env.GITHUB_TOKEN || '').trim(),
     tavilyApiKey: String(env.TAVILY_API_KEY || '').trim(),
     resumoACada: Math.max(2, Number(env.SUMMARY_EVERY || 6)),
+    // Limites de contexto para conversas longas (cabe no plano grátis).
+    historicoLimite: inteiroEnv(env.CHAT_HISTORY_LIMIT, 20, { min: 2, max: 200 }),
+    mensagemMaxChars: inteiroEnv(env.CHAT_MESSAGE_MAX_CHARS, 4000, { min: 200, max: 100_000 }),
+    contextoMaxChars: inteiroEnv(env.CHAT_CONTEXT_MAX_CHARS, 24_000, { min: 1000, max: 400_000 }),
     tempoAgenteMs: Math.max(10_000, Number(env.AGENT_TIMEOUT_MS || 120_000)),
     tempoInstalacaoMs: Math.max(60_000, Number(env.AGENT_INSTALL_TIMEOUT_MS || 300_000)),
     llm: {
@@ -217,6 +228,7 @@ export function carregarConfig(env = process.env) {
       baseUrl,
       appUrl: String(env.LLM_APP_URL || env.APP_URL || '').trim(),
       timeoutMs: Math.max(10_000, Number(env.LLM_TIMEOUT_MS || 90_000)),
+      maxTokens: inteiroEnv(env.CHAT_MAX_TOKENS, 1024, { min: 64, max: 8192 }),
       presetSolicitado,
       configurado: provedor === 'mock' ? true : Boolean(modelo && baseUrl && chaveOk),
       modoSimulado: provedor === 'mock',

@@ -24,8 +24,14 @@ function mensagemDeErroHttp(status, detalhe, provedor) {
   if (status === 429) {
     return `Limite de uso do provedor atingido (HTTP 429). Aguarde alguns instantes, troque de modelo ou configure outro provedor.${d}`;
   }
+  if (status === 413) {
+    return `O pedido ficou grande demais para o provedor do modelo (HTTP 413). Reduza CHAT_HISTORY_LIMIT, CHAT_MESSAGE_MAX_CHARS ou CHAT_CONTEXT_MAX_CHARS no servidor.${d}`;
+  }
   if (status === 400) {
-    return `O provedor recusou a requisição (HTTP 400).${d}`;
+    const dica = /context|too long|too large|maximum|token/i.test(detalhe)
+      ? ' O pedido pode ter passado do limite de contexto: reduza CHAT_HISTORY_LIMIT, CHAT_MESSAGE_MAX_CHARS, CHAT_CONTEXT_MAX_CHARS ou CHAT_MAX_TOKENS.'
+      : '';
+    return `O provedor recusou a requisição (HTTP 400).${dica}${d}`;
   }
   if (status >= 500) {
     return `O provedor do modelo está com problema ou sobrecarregado (HTTP ${status}). Tente de novo em instantes.${d}`;
@@ -286,7 +292,8 @@ export function criarLLM(config) {
       payload.tools = tools;
       payload.tool_choice = 'auto';
     }
-    if (Number.isFinite(maxTokens)) payload.max_tokens = maxTokens;
+    const limiteTokens = Number.isFinite(maxTokens) ? maxTokens : llm.maxTokens;
+    if (Number.isFinite(limiteTokens)) payload.max_tokens = limiteTokens;
     return chamarOpenAICompativel(payload, { timeoutMs });
   }
 

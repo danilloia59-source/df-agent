@@ -15,10 +15,12 @@ import {
 import { pesquisarWeb } from './search.js';
 import { consultarGitHub } from './github.js';
 import { AgenteOfflineError } from './agent-hub.js';
+import { limitarHistorico } from './contexto.js';
 
 const MAX_PASSOS_FERRAMENTAS = 8;
-const MAX_HISTORICO = 30;
 const LIMITE_RESULTADO = 12_000;
+const RESUMO_MAX_TOKENS = 600;
+const RESUMO_MAX_CHARS = 2500;
 
 export class ErroConflito extends Error {
   constructor(mensagem) {
@@ -76,21 +78,43 @@ function gerarTitulo(texto) {
 
 export function criarMotorChat({ config, store, llm, hub, logger = console }) {
   function historicoParaModelo(mensagens) {
-    return mensagens.slice(-MAX_HISTORICO).map((m) => ({
-      role: m.papel === 'assistant' ? 'assistant' : 'user',
-      content: truncar(m.conteudo, 8000, false),
-    }));
+    const { mensagens: historico, omitidas } = limitarHistorico(
+      mensagens.map((m) => ({
+        papel: m.papel === 'assistant' ? 'assistant' : 'user',
+        content: String(m.conteudo ?? ''),
+      })),
+      {
+        limiteMensagens: config.historicoLimite,
+        maxCharsPorMensagem: config.mensagemMaxChars,
+        maxCharsTotal: config.contextoMaxChars,
+      },
+    );
+    return {
+      historico: historico.map((m) => ({ role: m.papel, content: m.content })),
+      omitidas,
+    };
   }
 
   async function montarMensagensBase(conversaId) {
-    const [mensagens, memorias] = await Promise.all([store.listarMensagens(conversaId), store.listarMemorias()]);
-    return [
-      {
-        role: 'system',
-        content: montarPromptSistema({ memorias, modelo: llm.info.modelo }),
-      },
-      ...historicoParaModelo(mensagens),
-    ];
+    let [mensagens, memorias] = await Promise.all([store.listarMensagens(conversaId), store.listarMemorias()]);
+    const { historico, omitidas } = historicoParaModelo(mensagens);
+
+    // Se sobrou histórico antigo fora da janela enviada, garante que ele está
+    // coberto pelo resumo da conversa antes de chamar o modelo.
+    if (omitidas > 0) {
+      try {
+        const resumo = await resumirOmitidas(conversaId, omitidas);
+        if (resumo) memorias = await store.listarMemorias();
+      } catch (erro) {
+        logger.warn?.(`[resumo] falhou ao resumir histórico antigo da conversa ${conversaId}: ${erro?.message || erro}`);
+      }
+    }
+
+    let sistema = montarPromptSistema({ memorias, modelo: llm.info.modelo });
+    if (omitidas > 0) {
+      sistema += `\n\n## Histórico longo\nAs ${omitidas} mensagens mais antigas desta conversa não foram enviadas para caber no limite do provedor. O resumo da conversa e a memória persistente estão no bloco acima. Se o Danilo citar algo antigo que não está no contexto, diga em uma frase que não tem esse trecho e peça para ele lembrar.`;
+    }
+    return [{ role: 'system', content: sistema }, ...historico];
   }
 
   async function salvarResposta(conversaId, conteudo) {
@@ -135,7 +159,11 @@ export function criarMotorChat({ config, store, llm, hub, logger = console }) {
     if (notaInterna) mensagens.push({ role: 'user', content: notaInterna });
 
     for (let passo = 0; passo < MAX_PASSOS_FERRAMENTAS; passo++) {
-      const resposta = await llm.chat({ messages: mensagens, tools: DEFINICOES_FERRAMENTAS });
+      const resposta = await llm.chat({
+        messages: mensagens,
+        tools: DEFINICOES_FERRAMENTAS,
+        maxTokens: config.llm.maxTokens,
+      });
 
       if (!resposta.toolCalls || resposta.toolCalls.length === 0) {
         const mensagem = await salvarResposta(conversaId, resposta.content);
@@ -220,7 +248,6 @@ export function criarMotorChat({ config, store, llm, hub, logger = console }) {
       const total = await store.contarMensagens(conversaId);
       const faltando = total - Number(conversa.resumida_ate || 0);
       if (!forcar && (total < config.resumoACada || faltando < config.resumoACada)) return null;
-      if (!forcar) return await gerarResumo(conversaId, total);
       return await gerarResumo(conversaId, total);
     } catch (erro) {
       logger.warn?.(`[resumo] falhou na conversa ${conversaId}: ${erro?.message || erro}`);
@@ -228,22 +255,55 @@ export function criarMotorChat({ config, store, llm, hub, logger = console }) {
     }
   }
 
-  async function gerarResumo(conversaId, totalNoInicio) {
+  // Garante que o resumo cobre as mensagens antigas que saíram da janela enviada.
+  async function resumirOmitidas(conversaId, omitidas) {
+    const conversa = await store.obterConversa(conversaId);
+    if (!conversa) return null;
+    if (Number(conversa.resumida_ate || 0) >= omitidas) return null;
+    return await gerarResumo(conversaId, omitidas);
+  }
+
+  // Resume, de forma incremental, as mensagens ainda não resumidas até `ateTotal`.
+  // O resumo anterior é mantido como base para não perder o que já foi resumido.
+  async function gerarResumo(conversaId, ateTotal) {
+    const conversa = await store.obterConversa(conversaId);
+    if (!conversa) return null;
     const mensagens = await store.listarMensagens(conversaId);
-    const transcricao = mensagens
-      .slice(-MAX_HISTORICO)
-      .map((m) => `${m.papel === 'user' ? 'Danilo' : 'DF Agent'}: ${truncar(m.conteudo, 1500, false)}`)
-      .join('\n\n');
-    if (transcricao.trim().length < 20) return null;
+    const total = Math.min(mensagens.length, Math.max(0, Math.floor(Number(ateTotal) || 0)));
+    const jaResumidas = Math.min(total, Math.max(0, Number(conversa.resumida_ate || 0)));
+    if (total <= jaResumidas) return null;
+
+    const novas = mensagens.slice(jaResumidas, total);
+    const orcamento = config.contextoMaxChars;
+    const linhas = [];
+    let usado = 0;
+    for (const m of novas) {
+      const linha = `${m.papel === 'user' ? 'Danilo' : 'DF Agent'}: ${truncar(m.conteudo, 1500, false)}`;
+      if (linhas.length > 0 && usado + linha.length > orcamento) break;
+      linhas.push(linha);
+      usado += linha.length;
+    }
+    const transcricao = linhas.join('\n\n');
+    if (!transcricao.trim()) return null;
+
+    const anterior = await store.get(
+      "SELECT conteudo FROM memorias WHERE tipo = 'resumo' AND origem_conversa_id = ? LIMIT 1",
+      [conversaId],
+    );
+    const textoParaResumir = anterior?.conteudo
+      ? `Resumo anterior da conversa (mantenha o que continuar valendo):\n${anterior.conteudo}\n\nMensagens novas:\n${transcricao}`
+      : transcricao;
+
     const resposta = await llm.chat({
-      messages: montarPromptResumo(transcricao),
+      messages: montarPromptResumo(textoParaResumir),
       tools: [],
       temperature: 0.2,
+      maxTokens: Math.min(config.llm.maxTokens, RESUMO_MAX_TOKENS),
     });
-    const resumo = String(resposta.content || '').trim().slice(0, 2500);
+    const resumo = String(resposta.content || '').trim().slice(0, RESUMO_MAX_CHARS);
     if (!resumo) return null;
     const memoria = await store.salvarResumoConversa(conversaId, resumo);
-    await store.definirResumidaAte(conversaId, totalNoInicio);
+    await store.definirResumidaAte(conversaId, jaResumidas + linhas.length);
     return memoria;
   }
 

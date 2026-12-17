@@ -134,7 +134,7 @@ Fluxo verificado de ponta a ponta:
 - No Render free, o serviço dorme sem tráfego e acorda em cerca de 1 minuto; o agente reconecta sozinho. Sem Turso, os dados do plano free são perdidos ao dormir ou reimplantar.
 - O app tem um único usuário e não tem recuperação de senha nem segundo fator. Para exposição pública, recomenda-se senha longa e, se quiser mais proteção, Cloudflare Access ou VPN.
 - O modo `mock` é apenas demonstração: não conversa de verdade nem resume de forma inteligente.
-- O contexto usado por conversa é limitado a 30 mensagens e cerca de 12.000 caracteres de memória; resumos gastam chamadas extras de modelo e contam nos limites gratuitos.
+- O contexto usado por conversa é limitado por variáveis de ambiente: `CHAT_HISTORY_LIMIT` (padrão 20 mensagens), `CHAT_MESSAGE_MAX_CHARS` (padrão 4.000 caracteres por mensagem), `CHAT_CONTEXT_MAX_CHARS` (padrão 24.000 caracteres no total), `CHAT_MAX_TOKENS` (padrão 1.024 tokens de resposta) e cerca de 12.000 caracteres de memória; mensagens antigas fora da janela são resumidas e resumos gastam chamadas extras de modelo, que contam nos limites gratuitos.
 - A busca web padrão depende do Bing RSS, que pode mudar ou bloquear requisições; Tavily é a alternativa com chave.
 - O nome "DF Agent" é provisório e pode ser alterado.
 
