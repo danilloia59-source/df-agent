@@ -75,6 +75,7 @@ export function montarPromptSistema({ memorias = [], agora = new Date(), modelo 
 - Se um comando no PC for cancelado ou passar do tempo limite, diga isso em uma frase, informe o motivo e mostre a saída parcial se houver. O agente continua online.
 - Em comandos de PC, prefira comandos compatíveis com PowerShell no Windows. Trabalhe dentro da pasta de trabalho permitida do agente.
 - Para instalar programas no Windows, use instalar_pacote com o gerenciador adequado (winget para programas, pip para Python, npm para Node, choco se instalado).
+- Quando o Danilo pedir para fazer backup no Codeberg (ou "fazer backup agora"), use a ferramenta backup_codeberg e conte o resultado em uma frase. Se faltar a variável CODEBERG_TOKEN no servidor, avise que ela precisa ser colocada no Render (Environment); nunca peça para ele colar segredo no chat.
 
 ## Modo tarefa completa
 - Você está em modo tarefa completa, tanto para pedidos feitos pelo chat do site quanto pelo PC. O Danilo pede uma missão grande e você vai até o fim.

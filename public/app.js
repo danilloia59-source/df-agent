@@ -32,6 +32,7 @@ const el = {
   btnNova: $('btn-nova'),
   listaConversas: $('lista-conversas'),
   btnMemoria: $('btn-memoria'),
+  btnBackupCodeberg: $('btn-backup-codeberg'),
   badgeMemoria: $('badge-memoria'),
   statusRodape: $('status-rodape'),
   btnSair: $('btn-sair'),
@@ -89,6 +90,7 @@ const estado = {
   decisao: { id: null, aprovar: null },
   avisoAcao: null,
   trocandoModelo: false,
+  backupEmAndamento: false,
   pollTimer: null,
   pollEmAndamento: false,
 };
@@ -1422,6 +1424,21 @@ document.addEventListener('click', (evento) => {
   if (!(evento.target instanceof Node)) return;
   if (el.menuModelos.contains(evento.target) || el.pillModelo.contains(evento.target)) return;
   fecharMenuModelos();
+});
+el.btnBackupCodeberg?.addEventListener('click', async () => {
+  if (!estado.autenticado || estado.backupEmAndamento) return;
+  estado.backupEmAndamento = true;
+  el.btnBackupCodeberg.disabled = true;
+  toast('Enviando o backup do código para o Codeberg...');
+  try {
+    const dados = await api('/api/backup/codeberg', { metodo: 'POST', corpo: {} });
+    if (estado.autenticado) toast(dados.mensagem || 'Backup no Codeberg atualizado.', 'ok');
+  } catch (erro) {
+    if (estado.autenticado) toast(erro.message || 'Não consegui fazer o backup no Codeberg agora.', 'erro');
+  } finally {
+    estado.backupEmAndamento = false;
+    if (el.btnBackupCodeberg) el.btnBackupCodeberg.disabled = false;
+  }
 });
 el.btnMemoria.addEventListener('click', () => abrirMemoria({ atualizarHash: true }));
 el.btnVoltarChat.addEventListener('click', () => {

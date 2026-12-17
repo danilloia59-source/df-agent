@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { APP_NAME, APP_VERSION } from './config.js';
 import { abrirBanco } from './db.js';
 import { criarLLM, LLMError } from './llm.js';
+import { executarBackupCodeberg, iniciarBackupAutomaticoInicial } from './codeberg.js';
 import { criarHubAgentes } from './agent-hub.js';
 import { criarMotorChat, ErroConflito, ErroNaoEncontrado, ErroValidacao } from './chat.js';
 import { rotuloFerramenta } from './tools.js';
@@ -236,6 +237,12 @@ export async function criarServidor(config, { logger = console } = {}) {
       agente: hub.status(),
       memoriaQuantidade: memorias.length,
       banco: store.backend,
+      codeberg: {
+        configurado: Boolean(config.codeberg.token),
+        owner: config.codeberg.owner,
+        repo: config.codeberg.repo,
+        url: `${config.codeberg.baseUrl}/${config.codeberg.owner}/${config.codeberg.repo}`,
+      },
       anexos: {
         maxArquivoMb: Math.round(config.anexosMaxArquivoBytes / (1024 * 1024)),
         maxTotalMb: Math.round(config.anexosMaxTotalBytes / (1024 * 1024)),
@@ -414,6 +421,26 @@ export async function criarServidor(config, { logger = console } = {}) {
 
     // ------------------------------------------------------- exigem login
     await exigirSessao(req);
+
+    if (metodo === 'POST' && rota === '/api/backup/codeberg') {
+      const backup = await executarBackupCodeberg({ config, logger });
+      if (!backup.ok) {
+        return responderJson(res, backup.faltaToken ? 400 : 502, {
+          ok: false,
+          erro: backup.mensagem,
+          faltaToken: Boolean(backup.faltaToken),
+          link: backup.link,
+        });
+      }
+      return responderJson(res, 200, {
+        ok: true,
+        mensagem: backup.mensagem,
+        link: backup.link,
+        enviados: backup.enviados,
+        apagados: backup.apagados,
+        total: backup.total,
+      });
+    }
 
     if (metodo === 'POST' && rota === '/api/modelo') {
       const corpo = await lerCorpoJson(req, 20_000);
@@ -774,6 +801,8 @@ export async function criarServidor(config, { logger = console } = {}) {
     })();
     return fechando;
   }
+
+  iniciarBackupAutomaticoInicial({ config, logger });
 
   return { server, store, hub, llm, motor, fechar, config };
 }

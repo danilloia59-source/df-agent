@@ -185,6 +185,15 @@ export const DEFINICOES_FERRAMENTAS = [
   {
     type: 'function',
     function: {
+      name: 'backup_codeberg',
+      description:
+        'Faz agora o backup do código atual do DF Agent no Codeberg (cópia extra além do GitHub). Use quando o Danilo pedir "faça backup no Codeberg" ou "fazer backup agora". Não precisa de confirmação; não mexe no GitHub nem no código local.',
+      parameters: obj({}, []),
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'melhorar_codigo',
       description:
         'Propõe uma melhoria no próprio código do DF Agent. Use somente quando o Danilo pedir para melhorar, corrigir ou mudar o próprio DF Agent. Antes de chamar, leia os arquivos atuais com consultar_github. Cada alteração troca um trecho único (antigo -> novo) ou o arquivo inteiro (conteudo). O servidor faz backup, aplica numa cópia, roda os testes e só publica no GitHub se todos passarem; a publicação sempre pede confirmação no card. Não altere tests/, package.json, package-lock.json nem arquivos de deploy.',
@@ -310,6 +319,8 @@ export function validarArgumentos(nome, args) {
       const caminho = typeof a.caminho === 'string' ? a.caminho.trim().slice(0, 300) : '';
       return { repo, acao, caminho };
     }
+    case 'backup_codeberg':
+      return {};
     case 'melhorar_codigo': {
       const resumo = textoObrigatorio(a.resumo, 'resumo', 300);
       const mensagemCommit = typeof a.mensagemCommit === 'string' ? a.mensagemCommit.trim().slice(0, 200) : '';
@@ -459,6 +470,7 @@ export function rotuloFerramenta(nome) {
       escrever_arquivo: 'Escrever arquivo no PC',
       apagar_arquivo: 'Apagar arquivo no PC',
       melhorar_codigo: 'Melhorar o próprio código',
+      backup_codeberg: 'Backup no Codeberg',
       instalar_pacote: 'Instalar pacote no PC',
       pesquisar_web: 'Pesquisar na web',
       consultar_github: 'Consultar GitHub',

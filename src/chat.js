@@ -16,6 +16,7 @@ import { pesquisarWeb } from './search.js';
 import { consultarGitHub } from './github.js';
 import { AgenteOfflineError } from './agent-hub.js';
 import { executarAutoMelhoria } from './auto-melhoria.js';
+import { executarBackupCodeberg } from './codeberg.js';
 import { limitarHistorico, podarResultadosAntigos } from './contexto.js';
 import { blocoParaModeloAnexo } from './anexos.js';
 import { montarResumoDaTarefa } from './resumoTarefa.js';
@@ -181,6 +182,11 @@ export function criarMotorChat({ config, store, llm, hub, logger = console }) {
     }
     if (nome === 'consultar_github') {
       return consultarGitHub(args, { token: config.githubToken });
+    }
+    if (nome === 'backup_codeberg') {
+      const backup = await executarBackupCodeberg({ config, logger });
+      if (!backup.ok) throw new Error(backup.mensagem);
+      return backup.mensagem;
     }
     if (FERRAMENTAS_AGENTE.has(nome)) {
       if (!hub.estaOnline()) {

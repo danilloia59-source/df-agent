@@ -270,6 +270,16 @@ export function carregarConfig(env = process.env) {
       timeoutMs: inteiroEnv(env.SELF_TEST_TIMEOUT_MS, 240_000, { min: 5000, max: 600_000 }),
       githubApiUrl: (String(env.GITHUB_API_URL || 'https://api.github.com').trim() || 'https://api.github.com').replace(/\/+$/, ''),
     },
+    // Backup extra do código no Codeberg (API Gitea/Forgejo, sem git no servidor).
+    codeberg: {
+      token: String(env.CODEBERG_TOKEN || '').trim(),
+      baseUrl: (String(env.CODEBERG_BASE_URL || 'https://codeberg.org').trim() || 'https://codeberg.org').replace(/\/+$/, ''),
+      owner: String(env.CODEBERG_OWNER || 'danilloia59').trim() || 'danilloia59',
+      repo: String(env.CODEBERG_REPO || 'df-agent').trim() || 'df-agent',
+      branch: String(env.CODEBERG_BRANCH || 'main').trim() || 'main',
+      autoStart: env.CODEBERG_AUTO_START !== '0',
+      autoDelayMs: inteiroEnv(env.CODEBERG_AUTO_DELAY_MS, 1500, { min: 0, max: 60_000 }),
+    },
     llm: {
       provedor,
       provedorNome: def.nome,

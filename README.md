@@ -158,6 +158,29 @@ Ao clicar num modelo disponível, o site chama `POST /api/modelo`; a escolha val
 
 As variáveis novas são **opcionais**: `GROQ_API_KEY` e `OPENROUTER_API_KEY` (para habilitar esses dois itens no seletor sem mexer no resto). `GROQ_MODEL`, `OPENROUTER_MODEL`, `GROQ_BASE_URL` e `OPENROUTER_BASE_URL` só são necessárias para usar outro modelo ou endereço.
 
+### Backup no Codeberg
+
+Além do GitHub, o DF Agent guarda uma cópia do código no Codeberg, em [codeberg.org/danilloia59/df-agent](https://codeberg.org/danilloia59/df-agent) (repositório privado, branch `main`). O envio é feito pela **API HTTP do Codeberg** (`https://codeberg.org/api/v1`, compatível com Gitea/Forgejo), sem depender do `git` no servidor:
+
+- **Ao subir o servidor:** em segundo plano (sem atrasar a subida), se houver `CODEBERG_TOKEN`. Para desligar, use `CODEBERG_AUTO_START=0`.
+- **Depois de cada auto-melhoria publicada no GitHub:** o backup recebe o código novo e a mensagem da melhoria ganha uma linha `Cópia no Codeberg: ...`. Se o Codeberg falhar, a publicação no GitHub continua valendo e a linha vira um aviso (`Aviso sobre o backup no Codeberg: ...`).
+- **Pelo site:** botão **Fazer backup agora** no rodapé da barra lateral. Também funciona pelo chat: peça "faça backup no Codeberg" e a ferramenta `backup_codeberg` (segura, sem card de confirmação) faz o envio. A API é `POST /api/backup/codeberg` (exige login).
+
+O que é enviado: o código e os textos do projeto (`.js`, `.md`, `.html`, `.css`, `.go`, imagens etc.), até 3 MB por arquivo. Ficam de fora `node_modules`, `.git`, `data`, `dist`, `backups`, `.env` (menos `.env.example`), `.exe`, `.zip`, `.log` e arquivos grandes. O repositório é criado sozinho na primeira vez (`private: true`, branch `main`). Depois disso, só os arquivos novos ou alterados são enviados, e os que sumiram do projeto são apagados no Codeberg — arquivos iguais não geram commit novo. Se nada mudou, a resposta diz que o backup já está atualizado.
+
+Variáveis (só a primeira é obrigatória para o backup funcionar; as outras têm padrão):
+
+| Variável | Para que serve |
+| --- | --- |
+| `CODEBERG_TOKEN` | Token do Codeberg com permissão de escrita (crie em https://codeberg.org/user/settings/applications). Sem ele, o site responde: falta a variável no servidor e o valor deve ser posto no Render (Environment), sem pedir para colar segredo no chat. |
+| `CODEBERG_OWNER` | Dono do repositório. Padrão `danilloia59`. |
+| `CODEBERG_REPO` | Nome do repositório. Padrão `df-agent`. |
+| `CODEBERG_BASE_URL` | Endereço do Codeberg. Padrão `https://codeberg.org`. |
+| `CODEBERG_AUTO_START` | `1` (padrão) faz o backup ao subir; `0` desliga. |
+| `CODEBERG_AUTO_DELAY_MS` | Espera antes do backup ao subir. Padrão `1500`. |
+
+O token nunca é escrito em log, sessão, resposta ou mensagem de erro; ele só vai no cabeçalho `Authorization` das chamadas ao Codeberg. A sessão do site informa apenas `codeberg.configurado` (sim/não), dono, repositório e link. O backup não altera o GitHub, o código local nem o modelo de IA.
+
 ### Como trocar de modelo
 
 Com o seletor, não é preciso reiniciar: escolha o modelo no topo do chat. Para mudar o **padrão** do servidor (o que vale antes de qualquer escolha), altere `LLM_PROVIDER`, `LLM_API_KEY`, `LLM_MODEL` (e `LLM_BASE_URL` no `custom`) e reinicie o servidor local (`Ctrl+C` e `npm start`) ou reimplante no Render/VPS. Conversas e memórias ficam no banco e não são perdidas.

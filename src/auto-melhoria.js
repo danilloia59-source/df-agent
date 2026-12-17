@@ -12,6 +12,7 @@ import { spawn } from 'node:child_process';
 import { cp, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { publicarNoGitHub } from './github.js';
+import { executarBackupCodeberg } from './codeberg.js';
 
 const PASTAS_IGNORADAS = new Set(['node_modules', '.git', 'data', 'dist', 'backups', 'coverage', '.cache']);
 const BACKUPS_MAX = 10;
@@ -305,6 +306,22 @@ export async function executarAutoMelhoria({ args, config, logger = null }) {
       };
     }
 
+    // Cópia extra no Codeberg, já com o código novo que acabou de ser publicado.
+    let backupCodeberg;
+    try {
+      backupCodeberg = await executarBackupCodeberg({
+        config,
+        logger,
+        origem: workDir,
+        mensagemCommit: `Auto-melhoria: ${resumo}`,
+      });
+    } catch (erro) {
+      backupCodeberg = { ok: false, mensagem: `falha ao atualizar a cópia no Codeberg: ${erro?.message || 'erro desconhecido'}` };
+    }
+    const linhaCodeberg = backupCodeberg?.ok
+      ? `Cópia no Codeberg: ${backupCodeberg.mensagem}`
+      : `Aviso sobre o backup no Codeberg: ${backupCodeberg?.mensagem || 'não foi atualizado agora.'} (a publicação no GitHub está feita).`;
+
     return {
       ok: true,
       backupDir,
@@ -317,6 +334,7 @@ export async function executarAutoMelhoria({ args, config, logger = null }) {
         `Testes: ${testes.texto}`,
         `Commit ${String(publicacao.sha).slice(0, 7)} na branch ${publicacao.branch} de ${publicacao.repo}: ${publicacao.url}`,
         `Backup do estado anterior: ${backupDir}`,
+        linhaCodeberg,
       ].join('\n'),
     };
   } catch (erro) {
