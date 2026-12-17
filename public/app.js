@@ -87,6 +87,7 @@ const estado = {
   anexando: false,
   anexosLimites: null,
   decisao: { id: null, aprovar: null },
+  avisoAcao: null,
   pollTimer: null,
   pollEmAndamento: false,
 };
@@ -941,16 +942,24 @@ function criarCartaoAcao(acao) {
   }
 
   if (acao.status === 'pendente' && !emAndamento) {
+    const outroProcessando = Boolean(estado.decisao.id) || estado.enviando;
     const botoes = criar('div', 'acao-botoes');
     const confirmar = criar('button', 'btn-confirmar', 'Confirmar');
     confirmar.type = 'button';
     confirmar.dataset.confirmar = acao.id;
+    confirmar.disabled = outroProcessando;
     const recusar = criar('button', 'btn-recusar', 'Recusar');
     recusar.type = 'button';
     recusar.dataset.recusar = acao.id;
+    recusar.disabled = outroProcessando;
     botoes.appendChild(confirmar);
     botoes.appendChild(recusar);
     card.appendChild(botoes);
+    if (estado.avisoAcao?.id === acao.id) {
+      const aviso = criar('p', 'acao-aviso', estado.avisoAcao.mensagem);
+      aviso.setAttribute('role', 'alert');
+      card.appendChild(aviso);
+    }
     return card;
   }
 
@@ -1032,6 +1041,7 @@ function renderMensagens() {
     for (const acao of acoesPorMensagem.get(i) || []) cont.appendChild(criarCartaoAcao(acao));
   });
   for (const acao of restantes) cont.appendChild(criarCartaoAcao(acao));
+  agendarAtualizacaoAcao(acoes.some((a) => a.status === 'executando'));
 
   if (estado.pendenteUsuario || estado.pendenteAnexos.length) {
     cont.appendChild(criarBolha({ papel: 'user', conteudo: estado.pendenteUsuario, anexos: estado.pendenteAnexos }));
@@ -1122,6 +1132,38 @@ async function enviarMensagem(textoBruto) {
   }
 }
 
+let timerAcao = null;
+
+// Se a página for recarregada com uma ação ainda "executando", atualiza a
+// conversa de tempos em tempos até o servidor concluir a ação.
+function agendarAtualizacaoAcao(ativo) {
+  if (timerAcao) {
+    clearTimeout(timerAcao);
+    timerAcao = null;
+  }
+  if (!ativo || !estado.autenticado || estado.enviando || estado.decisao.id) return;
+  const conversaId = estado.atual?.conversa?.id;
+  if (!conversaId) return;
+  timerAcao = setTimeout(async () => {
+    timerAcao = null;
+    if (!estado.autenticado || estado.enviando || estado.decisao.id) return;
+    if (estado.atual?.conversa?.id !== conversaId) return;
+    try {
+      const dados = await api(`/api/conversas/${encodeURIComponent(conversaId)}`);
+      if (!estado.autenticado || estado.atual?.conversa?.id !== conversaId) return;
+      estado.atual = dados;
+      if (estado.tela === 'chat') {
+        renderMensagens();
+        renderListaConversas();
+      } else {
+        agendarAtualizacaoAcao((dados.acoes || []).some((a) => a.status === 'executando'));
+      }
+    } catch {
+      if (estado.autenticado) agendarAtualizacaoAcao(true);
+    }
+  }, 2500);
+}
+
 async function decidirAcao(id, aprovar) {
   if (estado.decisao.id) {
     toast('Já existe uma ação sendo processada. Aguarde terminar.');
@@ -1129,6 +1171,7 @@ async function decidirAcao(id, aprovar) {
   }
   if (estado.enviando) return;
   estado.decisao = { id, aprovar };
+  estado.avisoAcao = null;
   renderMensagens();
   rolarParaFim();
   try {
@@ -1147,6 +1190,10 @@ async function decidirAcao(id, aprovar) {
   } catch (erro) {
     estado.decisao = { id: null, aprovar: null };
     if (!estado.autenticado) return;
+    const offline = erro.codigo === 'AGENTE_OFFLINE' || /agente do PC est\u00e1 offline/i.test(erro.message || '');
+    estado.avisoAcao = offline
+      ? { id, mensagem: erro.message || 'O agente do PC está offline. A ação continua pendente. Inicie o DF Agent no Windows e clique em Confirmar de novo.' }
+      : { id, mensagem: erro.message || 'Não consegui decidir a ação agora. Tente de novo.' };
     toast(erro.message, 'erro');
     try {
       if (estado.atual) {

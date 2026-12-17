@@ -265,9 +265,9 @@ O botão de clipe na caixa de mensagem aceita **PDF, imagem, vídeo e texto** (t
 
 1. O modelo pede uma ferramenta.
 2. O servidor valida os argumentos e avalia o risco. Se for segura, executa e devolve o resultado ao modelo.
-3. Se precisar de confirmação, o servidor **não envia nada ao PC**. Ele cria uma ação pendente e mostra um card no chat com a descrição, os detalhes técnicos e os botões **Confirmar** e **Recusar**.
-4. Ao confirmar, o servidor envia o comando ao agente, espera o resultado e só então devolve o resultado ao modelo, que explica o que aconteceu. Ao recusar, nada é executado e o modelo é avisado.
-5. Se o agente estiver offline, nenhum card é criado: o assistente avisa que o agente precisa ser iniciado. Se o agente cair entre o pedido e a confirmação, a ação continua pendente e o botão pode ser usado de novo quando o agente voltar.
+3. Se precisar de confirmação, o servidor **não envia nada ao PC** e o turno para ali. Ele cria uma ação pendente e mostra um card no chat com uma frase simples do que será feito (ex.: "Apagar o arquivo teste.txt na pasta DFAgentWorkspace do PC."), os detalhes técnicos e os botões **Confirmar** e **Recusar**.
+4. Ao confirmar, o servidor envia o comando ao agente, espera o resultado e só então devolve o resultado ao modelo, que explica o que aconteceu; o card fica como Executada ou Falhou (com o resultado). Ao recusar, nada é executado, o card fica como Recusada e o modelo é avisado para dizer que nada foi feito.
+5. Se o agente estiver offline, nenhum card é criado: o assistente avisa na hora que o agente precisa ser iniciado (e no modo demonstração diz que nada foi executado). Se o agente cair entre o pedido e a confirmação, o clique em Confirmar avisa que o PC está offline, o card continua pendente com esse aviso e o botão pode ser usado de novo quando o agente voltar. Se a página for recarregada com uma ação ainda executando, o chat se atualiza sozinho até o resultado chegar. No modo tarefa completa a tarefa pausa no card e continua depois do clique.
 
 O prompt de sistema orienta o modelo a executar sozinho leitura, análise, criação de arquivo, diagnóstico e comandos seguros, e só pedir confirmação em ações destrutivas. Quem decide se uma ferramenta é segura ou perigosa continua sendo o classificador do servidor, não o modelo.
 

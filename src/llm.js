@@ -106,6 +106,11 @@ async function mockChat({ messages }) {
 
   if (ultima.role === 'tool') {
     const saida = String(ultima.content || '');
+    if (/agente do PC está offline/i.test(saida)) {
+      return textoMock(
+        'O agente do PC está offline. Nada foi executado e não criei card de confirmação. Inicie o DF Agent no Windows e peça de novo.',
+      );
+    }
     if (/aguardando confirmação/i.test(saida)) {
       return textoMock(
         'Deixei essa ação aguardando a sua confirmação. Confira o card logo abaixo e clique em **Confirmar** ou **Recusar**.',

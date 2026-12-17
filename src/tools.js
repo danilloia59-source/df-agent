@@ -254,18 +254,62 @@ export function classificarComando(comando) {
   return null;
 }
 
+// Pega só o nome da última pasta da pasta de trabalho (ex.: C:\DFAgentWorkspace
+// vira DFAgentWorkspace) para o card dizer em linguagem simples onde a ação cai.
+export function nomePastaWorkspace(workspace) {
+  const texto = String(workspace || '').trim().replace(/[\\/]+$/, '');
+  if (!texto) return '';
+  const partes = texto.split(/[\\/]/).filter(Boolean);
+  return (partes.at(-1) || '').slice(0, 60);
+}
+
+// Traduz o comando perigoso para uma frase simples para o card de confirmação.
+function descreverComandoPerigoso(classe, comando) {
+  const c = comando.toLowerCase();
+  if (/\b(restart-computer|reboot)\b/.test(c) || /\bshutdown\b[^\n]*\/r\b/.test(c)) {
+    return `Reiniciar o PC (comando: ${comando}).`;
+  }
+  if (/\b(shutdown|stop-computer|poweroff|halt)\b/.test(c)) {
+    return `Desligar o PC (comando: ${comando}).`;
+  }
+  if (/\b(logoff)\b/.test(c)) {
+    return `Fazer logoff no PC (comando: ${comando}).`;
+  }
+  switch (classe.categoria) {
+    case 'exclusao':
+      return `Apagar arquivos ou pastas no PC (comando: ${comando}).`;
+    case 'disco':
+      return `Alterar discos ou partições no PC (comando: ${comando}).`;
+    case 'configuracao_do_sistema':
+      return `Alterar configuração do sistema no PC (comando: ${comando}).`;
+    case 'instalacao':
+      return `Instalar, remover ou atualizar programas no PC (comando: ${comando}).`;
+    case 'privilegios':
+      return `Mudar permissões de arquivos no PC (comando: ${comando}).`;
+    case 'execucao_remota':
+      return `Baixar e executar código da internet no PC (comando: ${comando}).`;
+    case 'arquivos_do_sistema':
+      return `Mexer em arquivos do sistema no PC (comando: ${comando}).`;
+    default:
+      return `Executar comando no PC (comando: ${comando}).`;
+  }
+}
+
 /**
  * Diz se a ferramenta exige confirmação e devolve os dados para o card de
  * confirmação. Retorna { exigir: false } para ações seguras.
+ * A descrição é a frase simples que aparece no card (sem jargão).
  */
-export function avaliarRisco(nome, args) {
+export function avaliarRisco(nome, args, { workspace = '' } = {}) {
   if (nome === 'apagar_arquivo') {
+    const pasta = nomePastaWorkspace(workspace);
+    const onde = pasta ? `na pasta ${pasta} do PC` : 'na pasta de trabalho do PC';
     return {
       exigir: true,
       categoria: 'exclusao',
       risco: 'alto',
       motivo: 'Apagar um arquivo é uma ação destrutiva e não pode ser desfeita.',
-      descricao: `Apagar o arquivo "${args.caminho}" na pasta de trabalho do PC.`,
+      descricao: `Apagar o arquivo ${args.caminho} ${onde}.`,
     };
   }
   if (nome === 'instalar_pacote') {
@@ -275,7 +319,7 @@ export function avaliarRisco(nome, args) {
       categoria: 'instalacao',
       risco: 'alto',
       motivo: 'Instalar software muda o PC e pode pedir permissão de administrador.',
-      descricao: `Instalar o pacote "${args.pacote}" usando ${nomes[args.gerenciador] || args.gerenciador} no PC.`,
+      descricao: `Instalar o pacote ${args.pacote} no PC (usando ${nomes[args.gerenciador] || args.gerenciador}).`,
     };
   }
   if (nome === 'executar_comando') {
@@ -287,7 +331,7 @@ export function avaliarRisco(nome, args) {
       categoria: classe.categoria,
       risco: classe.risco,
       motivo: classe.motivo,
-      descricao: `Executar no PC: ${comando}`,
+      descricao: descreverComandoPerigoso(classe, comando),
     };
   }
   return { exigir: false };

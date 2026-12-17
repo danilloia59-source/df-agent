@@ -78,6 +78,26 @@ test('avaliarRisco e validação de argumentos das ferramentas', () => {
   assert.equal(apagar.exigir, true);
   assert.equal(apagar.categoria, 'exclusao');
   assert.match(apagar.descricao, /segredo\.txt/);
+  assert.equal(apagar.descricao, 'Apagar o arquivo segredo.txt na pasta de trabalho do PC.');
+  assert.equal(
+    avaliarRisco('apagar_arquivo', { caminho: 'teste.txt' }, { workspace: 'C:\\DFAgentWorkspace' }).descricao,
+    'Apagar o arquivo teste.txt na pasta DFAgentWorkspace do PC.',
+  );
+  assert.match(
+    avaliarRisco('executar_comando', { comando: 'shutdown /s /t 0' }).descricao,
+    /^Desligar o PC \(comando: shutdown \/s \/t 0\)\.$/,
+  );
+  assert.match(avaliarRisco('executar_comando', { comando: 'shutdown /r /t 0' }).descricao, /^Reiniciar o PC/);
+  assert.match(
+    avaliarRisco('executar_comando', { comando: 'reg add HKCU\\Software\\X /v A /d B' }).descricao,
+    /^Alterar configuração do sistema no PC \(comando: reg add/,
+  );
+  assert.match(avaliarRisco('executar_comando', { comando: 'del teste.txt' }).descricao, /^Apagar arquivos ou pastas no PC/);
+  assert.match(
+    avaliarRisco('executar_comando', { comando: 'winget upgrade --all' }).descricao,
+    /^Instalar, remover ou atualizar programas no PC/,
+  );
+  assert.match(avaliarRisco('executar_comando', { comando: 'taskkill /F /IM chrome.exe' }).descricao, /^Alterar configuração do sistema no PC/);
 
   const instalar = avaliarRisco('instalar_pacote', { gerenciador: 'winget', pacote: 'Git.Git' });
   assert.equal(instalar.exigir, true);

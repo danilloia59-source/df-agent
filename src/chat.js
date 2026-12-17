@@ -213,7 +213,8 @@ export function criarMotorChat({ config, store, llm, hub, logger = console }) {
           continue;
         }
 
-        const risco = avaliarRisco(tc.name, args);
+        const agenteInfo = hub.status().agentes.find((a) => a.online) || null;
+        const risco = avaliarRisco(tc.name, args, { workspace: agenteInfo?.workspace || '' });
         if (risco.exigir) {
           if (!hub.estaOnline()) {
             mensagens.push({
