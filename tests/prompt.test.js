@@ -34,6 +34,20 @@ test('prompt de sistema define personalidade amiga, execução autônoma e limit
   assert.match(prompt, /Se uma resposta for bloqueada ou vier vazia, diga isso em uma frase/);
 });
 
+test('prompt de sistema traz o modo tarefa completa sem afrouxar a confirmação de ações destrutivas', () => {
+  const prompt = montarPromptSistema({ memorias: [], modelo: 'modelo-teste' });
+  assert.match(prompt, /## Modo tarefa completa/);
+  assert.match(prompt, /monte um plano curto \(3 a 6 passos\)/);
+  assert.match(prompt, /execute os passos um a um/);
+  assert.match(prompt, /teste o resultado: leia o arquivo que escreveu, confira a saída do comando/);
+  assert.match(prompt, /ajuste o comando ou a abordagem e tente de novo/);
+  assert.match(prompt, /Continue sozinho até a missão terminar/);
+  assert.match(prompt, /Nunca pare no meio para pedir ao Danilo para dividir a tarefa em partes menores/);
+  assert.match(prompt, /Ações destrutivas continuam parando para confirmação: apagar arquivos, mexer em configuração do sistema, desligar o PC e instalar ou remover software/);
+  assert.match(prompt, /Avise o risco em uma frase e espere o clique em Confirmar/);
+  assert.match(prompt, /Depois da confirmação, execute e siga com o restante da tarefa sem pedir de novo/);
+});
+
 test('notas internas de ação pedem resposta curta, direta e sem sermão', () => {
   const acao = { ferramenta: 'apagar_arquivo', argumentos: '{"caminho":"x.txt"}' };
 

@@ -15,9 +15,8 @@ import {
 import { pesquisarWeb } from './search.js';
 import { consultarGitHub } from './github.js';
 import { AgenteOfflineError } from './agent-hub.js';
-import { limitarHistorico } from './contexto.js';
+import { limitarHistorico, podarResultadosAntigos } from './contexto.js';
 
-const MAX_PASSOS_FERRAMENTAS = 8;
 const LIMITE_RESULTADO = 12_000;
 const RESUMO_MAX_TOKENS = 600;
 const RESUMO_MAX_CHARS = 2500;
@@ -158,9 +157,12 @@ export function criarMotorChat({ config, store, llm, hub, logger = console }) {
     const mensagens = await montarMensagensBase(conversaId);
     if (notaInterna) mensagens.push({ role: 'user', content: notaInterna });
 
-    for (let passo = 0; passo < MAX_PASSOS_FERRAMENTAS; passo++) {
+    const maxPassos = config.maxPassos;
+    for (let passo = 0; passo < maxPassos; passo++) {
+      // Em tarefas longas, encurta resultados antigos para não estourar o contexto.
+      const { mensagens: paraModelo } = podarResultadosAntigos(mensagens, { maxChars: config.contextoMaxChars });
       const resposta = await llm.chat({
-        messages: mensagens,
+        messages: paraModelo,
         tools: DEFINICOES_FERRAMENTAS,
         maxTokens: config.llm.maxTokens,
       });
@@ -235,7 +237,7 @@ export function criarMotorChat({ config, store, llm, hub, logger = console }) {
 
     const mensagem = await salvarResposta(
       conversaId,
-      'Parei porque a tarefa precisou de passos demais sem chegar ao fim. Pode dividir o pedido em partes menores? Nada do que apareceu acima foi inventado; se alguma ação foi executada, ela já aconteceu de verdade.',
+      `Atingi o limite de ${maxPassos} passos desta tarefa sem chegar ao fim. Nada do que apareceu acima foi inventado; se alguma ação foi executada, ela já aconteceu de verdade. Para ir além, aumente CHAT_MAX_STEPS no servidor ou peça para eu continuar de onde parei.`,
     );
     await gerarResumoSeNecessario(conversaId);
     return { mensagem, acaoPendente: null };

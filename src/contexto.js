@@ -53,3 +53,46 @@ export function limitarHistorico(
 
   return { mensagens: mantidas, omitidas: lista.length - mantidas.length };
 }
+
+/**
+ * Mantém o turno dentro do limite de contexto quando uma tarefa longa acumula
+ * muitos resultados de ferramentas. Encurta os resultados de ferramentas mais
+ * antigos (mantendo a estrutura role/tool_call_id), sem mexer nos mais recentes.
+ */
+export function podarResultadosAntigos(
+  mensagens,
+  { maxChars = 24000, manterRecentes = 2, maxCharsPorResultado = 1200 } = {},
+) {
+  const lista = Array.isArray(mensagens) ? mensagens : [];
+  const tamanho = (m) => String(m?.content ?? '').length;
+  const indicesTool = [];
+  let total = 0;
+  lista.forEach((m, i) => {
+    if (m?.role === 'tool') {
+      indicesTool.push(i);
+      total += tamanho(m);
+    }
+  });
+  const limiteTotal = Math.max(1, Math.floor(Number(maxChars) || 1));
+  if (total <= limiteTotal || !indicesTool.length) return { mensagens: lista, cortadas: 0 };
+
+  const protegidos = new Set(indicesTool.slice(-Math.max(0, Math.floor(Number(manterRecentes) || 0))));
+  const saida = lista.slice();
+  let cortadas = 0;
+
+  for (const limite of [maxCharsPorResultado, 400]) {
+    for (const i of indicesTool) {
+      if (total <= limiteTotal) break;
+      if (protegidos.has(i)) continue;
+      const conteudo = String(saida[i]?.content ?? '');
+      if (conteudo.length <= limite) continue;
+      const novo = `${truncarTexto(conteudo, limite)}\n[resultado antigo resumido para caber no contexto]`;
+      total -= conteudo.length - novo.length;
+      saida[i] = { ...saida[i], content: novo };
+      cortadas++;
+    }
+    if (total <= limiteTotal) break;
+  }
+
+  return { mensagens: saida, cortadas };
+}

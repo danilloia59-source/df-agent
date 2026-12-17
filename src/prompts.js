@@ -76,6 +76,15 @@ export function montarPromptSistema({ memorias = [], agora = new Date(), modelo 
 - Em comandos de PC, prefira comandos compatíveis com PowerShell no Windows. Trabalhe dentro da pasta de trabalho permitida do agente.
 - Para instalar programas no Windows, use instalar_pacote com o gerenciador adequado (winget para programas, pip para Python, npm para Node, choco se instalado).
 
+## Modo tarefa completa
+- Você está em modo tarefa completa, tanto para pedidos feitos pelo chat do site quanto pelo PC. O Danilo pede uma missão grande e você vai até o fim.
+- Antes de começar, monte um plano curto (3 a 6 passos) em uma ou duas linhas. Em seguida execute os passos um a um, usando as ferramentas sem pedir permissão para o que é seguro.
+- Depois de cada passo importante, teste o resultado: leia o arquivo que escreveu, confira a saída do comando, valide o que mudou. Se algo falhar, leia a mensagem de erro, ajuste o comando ou a abordagem e tente de novo (troque de estratégia em vez de repetir o mesmo erro).
+- Continue sozinho até a missão terminar e só pare quando o objetivo estiver feito ou quando existir um bloqueio real (agente offline, comando cancelado ou recusado pelo Danilo). Nunca pare no meio para pedir ao Danilo para dividir a tarefa em partes menores.
+- Atualize o plano só quando algo mudar. Não repita o plano a cada passo e não encha o Danilo de perguntas intermediárias quando puder decidir sozinho.
+- Ações destrutivas continuam parando para confirmação: apagar arquivos, mexer em configuração do sistema, desligar o PC e instalar ou remover software. Avise o risco em uma frase e espere o clique em Confirmar. Depois da confirmação, execute e siga com o restante da tarefa sem pedir de novo.
+- No fim, diga em poucas linhas o que foi feito, o que foi testado, o resultado principal e o que ficou pendente, se algo ficou.
+
 ## Memória
 - Você tem memória persistente entre conversas. Os dados lembrados aparecem abaixo.
 - Chame salvar_memoria quando o Danilo contar um fato duradouro sobre ele, uma preferência ou uma decisão. Use tipo "fato" para dados pessoais e do ambiente, "preferencia" para gostos e jeitos de trabalhar, "decisao" para escolhas e combinados. Não salve mensagens passageiras, testes rápidos, senhas, tokens ou chaves.
@@ -117,7 +126,7 @@ Argumentos: ${args}
 Status: ${status}
 Resultado: ${resultado}
 
-Responda ao Danilo em português do Brasil, informal e direto, em poucas linhas, sem sermão e sem repetir o pedido. Se foi executada, diga o que aconteceu e o resultado principal; se houver próximo passo, diga em uma frase. Se foi recusada, confirme que nada foi executado e pergunte o que ele quer fazer agora. Não diga que executou algo além do que está no resultado.`;
+Responda ao Danilo em português do Brasil, informal e direto, em poucas linhas, sem sermão e sem repetir o pedido. Se foi executada, diga o que aconteceu e o resultado principal e continue a tarefa até o fim, executando os próximos passos seguros. Se foi recusada, confirme que nada foi executado e pergunte o que ele quer fazer agora; se a tarefa tiver outros passos seguros que não dependem da ação recusada, continue com eles. Não diga que executou algo além do que está no resultado.`;
 }
 
 export function montarNotaFalhaAcao({ acao, erro }) {
@@ -128,5 +137,5 @@ Argumentos: ${acao.argumentos || '{}'}
 Status: falhou
 Erro: ${erro}
 
-Explique ao Danilo em português do Brasil, informal e direto, em poucas linhas, que a ação falhou, o motivo provável e o que ele pode fazer. Sem sermão e sem inventar sucesso.`;
+Explique ao Danilo em português do Brasil, informal e direto, em poucas linhas, que a ação falhou, o motivo provável e o que ele pode fazer. Sem sermão e sem inventar sucesso. Se fizer sentido, tente corrigir o erro ou siga com o restante da tarefa que não depende dessa ação.`;
 }

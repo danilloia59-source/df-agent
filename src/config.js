@@ -218,6 +218,9 @@ export function carregarConfig(env = process.env) {
     historicoLimite: inteiroEnv(env.CHAT_HISTORY_LIMIT, 20, { min: 2, max: 200 }),
     mensagemMaxChars: inteiroEnv(env.CHAT_MESSAGE_MAX_CHARS, 4000, { min: 200, max: 100_000 }),
     contextoMaxChars: inteiroEnv(env.CHAT_CONTEXT_MAX_CHARS, 24_000, { min: 1000, max: 400_000 }),
+    // Modo tarefa completa: passos de ferramenta por turno. Padrão alto para ir
+    // até o fim; pode ser ajustado por CHAT_MAX_STEPS.
+    maxPassos: inteiroEnv(env.CHAT_MAX_STEPS, 60, { min: 1, max: 500 }),
     // O servidor espera um pouco mais que o agente (padrão 120 s no PC) para
     // receber o erro de tempo limite dele antes de cancelar pelo servidor.
     tempoAgenteMs: inteiroEnv(env.AGENT_TIMEOUT_MS, 135_000, { min: 1000, max: 3_600_000 }),
