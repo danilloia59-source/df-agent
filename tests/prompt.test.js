@@ -48,6 +48,15 @@ test('prompt de sistema traz o modo tarefa completa sem afrouxar a confirmação
   assert.match(prompt, /Depois da confirmação, execute e siga com o restante da tarefa sem pedir de novo/);
 });
 
+test('prompt de sistema orienta sobre anexos (PDF/texto lidos; imagem e vídeo só recebidos)', () => {
+  const prompt = montarPromptSistema({ memorias: [], modelo: 'modelo-teste' });
+  assert.match(prompt, /## Anexos/);
+  assert.match(prompt, /Leia o texto extraído do PDF ou do arquivo de texto/);
+  assert.match(prompt, /Se for imagem, avise em uma frase que a imagem foi recebida e salva, mas que você não consegue ver o conteúdo dela/);
+  assert.match(prompt, /Se for vídeo, avise em uma frase que o vídeo foi recebido e salvo, mas que você não analisa vídeos/);
+  assert.match(prompt, /Se o PDF não tiver texto extraído \(escaneado, só imagens\), avise que não deu para ler o PDF/);
+});
+
 test('notas internas de ação pedem resposta curta, direta e sem sermão', () => {
   const acao = { ferramenta: 'apagar_arquivo', argumentos: '{"caminho":"x.txt"}' };
 

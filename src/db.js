@@ -46,6 +46,23 @@ const SCHEMA = [
     decidida_em INTEGER
   )`,
   `CREATE INDEX IF NOT EXISTS idx_acoes_conversa ON acoes(conversa_id, criada_em)`,
+  `CREATE TABLE IF NOT EXISTS anexos (
+    id TEXT PRIMARY KEY,
+    conversa_id TEXT,
+    mensagem_id TEXT,
+    nome TEXT NOT NULL,
+    tipo TEXT NOT NULL,
+    categoria TEXT NOT NULL,
+    tamanho INTEGER NOT NULL,
+    arquivo TEXT NOT NULL,
+    texto TEXT,
+    aviso TEXT,
+    pc_caminho TEXT,
+    pc_erro TEXT,
+    criada_em INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_anexos_conversa ON anexos(conversa_id, criada_em)`,
+  `CREATE INDEX IF NOT EXISTS idx_anexos_mensagem ON anexos(mensagem_id)`,
 ];
 
 function agoraMs() {
@@ -179,6 +196,7 @@ export async function abrirBanco(config) {
     },
     async excluirConversa(id) {
       await run("DELETE FROM memorias WHERE origem_conversa_id = ? AND tipo = 'resumo'", [id]);
+      await run('DELETE FROM anexos WHERE conversa_id = ?', [id]);
       await run('DELETE FROM acoes WHERE conversa_id = ?', [id]);
       await run('DELETE FROM mensagens WHERE conversa_id = ?', [id]);
       const r = await run('DELETE FROM conversas WHERE id = ?', [id]);
@@ -244,6 +262,42 @@ export async function abrirBanco(config) {
         return get('SELECT * FROM memorias WHERE id = ?', [existente.id]);
       }
       return this.adicionarMemoria({ tipo: 'resumo', conteudo, origemConversaId: conversaId, ts });
+    },
+
+    // --------------------------------------------------------------- anexos
+    async criarAnexo({ id, nome, tipo, categoria, tamanho, arquivo, texto = null, aviso = null, pcCaminho = null, pcErro = null, ts = agoraMs() }) {
+      await run(
+        `INSERT INTO anexos (id, conversa_id, mensagem_id, nome, tipo, categoria, tamanho, arquivo, texto, aviso, pc_caminho, pc_erro, criada_em)
+         VALUES (?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [id, nome, tipo, categoria, tamanho, arquivo, texto, aviso, pcCaminho, pcErro, ts],
+      );
+      return get('SELECT * FROM anexos WHERE id = ?', [id]);
+    },
+    async obterAnexo(id) {
+      return get('SELECT * FROM anexos WHERE id = ?', [id]);
+    },
+    async listarAnexosConversa(conversaId) {
+      return all('SELECT * FROM anexos WHERE conversa_id = ? ORDER BY criada_em ASC, rowid ASC', [conversaId]);
+    },
+    async listarAnexosPendentes(desde = 0) {
+      return all('SELECT * FROM anexos WHERE mensagem_id IS NULL AND criada_em >= ? ORDER BY criada_em ASC, rowid ASC', [
+        desde,
+      ]);
+    },
+    async vincularAnexos(ids, conversaId, mensagemId) {
+      let vinculados = 0;
+      for (const id of ids) {
+        const r = await run(
+          'UPDATE anexos SET conversa_id = ?, mensagem_id = ? WHERE id = ? AND mensagem_id IS NULL',
+          [conversaId, mensagemId, id],
+        );
+        vinculados += r.mudancas > 0 ? 1 : 0;
+      }
+      return vinculados;
+    },
+    async excluirAnexo(id) {
+      const r = await run('DELETE FROM anexos WHERE id = ?', [id]);
+      return r.mudancas > 0;
     },
 
     // ---------------------------------------------------------------- ações

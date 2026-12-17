@@ -800,6 +800,118 @@ button {
   display: none;
 }
 
+/* ------------------------------------------------ anexos do chat */
+.btn-anexar {
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border: 1px solid var(--borda, #d7dde6);
+  border-radius: 12px;
+  background: transparent;
+  color: var(--texto-2, #475569);
+  cursor: pointer;
+}
+
+.btn-anexar:hover:not(:disabled) {
+  background: var(--superficie-2, #f1f5f9);
+}
+
+.btn-anexar:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.anexos-pendentes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 8px;
+}
+
+.anexos-pendentes[hidden] {
+  display: none;
+}
+
+.anexo-chip {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  max-width: 100%;
+  padding: 6px 8px 6px 10px;
+  border: 1px solid var(--borda, #e2e8f0);
+  border-radius: 10px;
+  background: var(--superficie-2, #f8fafc);
+  font-size: 12px;
+  color: var(--texto-2, #334155);
+}
+
+.anexo-nome {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.anexo-meta {
+  color: var(--texto-3, #64748b);
+}
+
+.anexo-aviso {
+  color: #92400e;
+}
+
+.anexo-chip button {
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  color: inherit;
+  font-size: 14px;
+  line-height: 1;
+  padding: 2px 4px;
+}
+
+.anexos-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.anexo-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--borda, #e2e8f0);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.7);
+  font-size: 12px;
+}
+
+.anexo-msg a {
+  color: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  word-break: break-all;
+}
+
+.anexo-miniatura {
+  max-width: min(260px, 100%);
+  max-height: 200px;
+  border-radius: 8px;
+  display: block;
+}
+
+.anexo-video {
+  max-width: min(320px, 100%);
+  border-radius: 8px;
+  display: block;
+}
+
 .faixa-aviso {
   align-self: center;
   width: calc(100% - 36px);

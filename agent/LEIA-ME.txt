@@ -66,6 +66,9 @@ O QUE O AGENTE PODE FAZER NO PC
 
 LIMITES IMPORTANTES
 -------------------
+  - Anexos enviados pelo chat (PDF, imagem, video e texto) sao salvos no PC
+    na pasta de trabalho, dentro da subpasta anexos\, quando o agente esta
+    online. A copia do PC fica guardada mesmo que o servidor reinicie.
   - O agente so acessa a pasta de trabalho escolhida. Caminhos com "..",
     letras de unidade (C:), caminhos absolutos e links simbolicos sao
     recusados.

@@ -141,6 +141,20 @@ try {
   assert.equal(falha.status, 'falhou');
   assert.match(falha.resultado, /não existe na pasta de trabalho/);
 
+  // Anexo do chat (missão 4): com o agente online, o binário salva em anexos/.
+  const pngFalso = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47]), Buffer.from('anexo-real-no-pc')]);
+  const respAnexo = await fetch(`${amb.base}/api/anexos?nome=foto%20do%20chat.png`, {
+    method: 'POST',
+    headers: { Cookie: cliente.cookie, 'Content-Type': 'image/png' },
+    body: pngFalso,
+  });
+  assert.equal(respAnexo.status, 201);
+  const dadosAnexo = await respAnexo.json();
+  assert.match(dadosAnexo.anexo.pcCaminho, /^anexos\/[0-9a-f]{8}-foto_do_chat\.png$/);
+  assert.equal(dadosAnexo.anexo.pcErro, '');
+  const salvoNoPc = await readFile(join(workspace, dadosAnexo.anexo.pcCaminho));
+  assert.deepEqual(salvoNoPc, pngFalso, 'o agente real deve gravar os bytes do anexo sem alterar');
+
   // Processo continua vivo e conectado.
   assert.equal(processo.exitCode, null);
   r = await cliente.get('/api/estado');

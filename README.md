@@ -237,6 +237,16 @@ A memória fica no banco do servidor (SQLite local ou Turso) e é carregada no p
 - Ajuste fino: todos os valores acima são variáveis de ambiente (veja `.env.example`). Diminua-os se o provedor devolver erro de tamanho (HTTP 413) ou de contexto (HTTP 400).
 - **Modo tarefa completa:** o assistente monta um plano curto, executa passo a passo, testa o resultado, corrige erros e continua até terminar, sem parar para pedir que a tarefa seja dividida. Vale para pedidos feitos pelo chat do site e pelo PC. O limite de passos por pedido é `CHAT_MAX_STEPS` (padrão 60, de 1 a 500). Em tarefas longas, resultados antigos de ferramentas são resumidos para o contexto não estourar (`CHAT_CONTEXT_MAX_CHARS`). Ações destrutivas (apagar arquivo, mudar configuração do sistema, desligar o PC, instalar ou remover software) continuam parando para confirmação; depois do clique em Confirmar, a tarefa segue até o fim.
 
+### Anexos no chat
+
+O botão de clipe na caixa de mensagem aceita **PDF, imagem, vídeo e texto** (txt, md, csv, json, xml, log, código etc.).
+
+- **PDF:** o servidor extrai o texto com `pdfjs-dist` (JavaScript puro, sem dependências nativas) e envia o texto ao modelo. Se o PDF for escaneado ou não tiver texto, o chat avisa que não deu para ler. O texto extraído é cortado em `ATTACH_TEXT_MAX_CHARS` (padrão 12.000 caracteres).
+- **Imagem e vídeo:** são recebidos, guardados e aparecem na conversa com link/miniatura. O modelo é avisado de que existe o anexo, mas que não consegue ver imagens nem analisar vídeos; ele avisa o Danilo no chat.
+- **Salvar no servidor e no PC:** todo anexo fica guardado no servidor (pasta `DATA_DIR/anexos`, com os metadados no banco). Se o agente do PC estiver online, ele também é salvo na pasta de trabalho do PC em `anexos/<id-curto>-<nome>`. No plano free do Render o disco é apagado quando o serviço dorme ou é reimplantado: o anexo continua no histórico, mas o arquivo pode deixar de estar disponível para baixar; a cópia do PC permanece.
+- **Limites:** `ATTACH_MAX_FILE_MB` (padrão 10 MB por arquivo) e `ATTACH_MAX_TOTAL_MB` (padrão 20 MB somando os anexos de uma mensagem), com mensagem clara se passar. No PC, o agente aceita anexos até 24 MB; acima disso o arquivo fica só no servidor.
+- **Baixar:** cada anexo tem link em `/api/anexos/<id>` (exige login). Excluir a conversa apaga os anexos dela no servidor.
+
 ## 4. Ferramentas e confirmação
 
 | Ferramenta | Onde executa | Pede confirmação? |

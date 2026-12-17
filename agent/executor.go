@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +23,7 @@ const (
 	limiteSaidaPadrao       = 65_536
 	limiteListagem          = 200
 	limiteSaidaLista        = 12_000
+	limiteAnexoPC           = 24 << 20
 	timeoutComandoPadrao    = 120 * time.Second
 	timeoutInstalacaoPadrao = 270 * time.Second
 )
@@ -153,6 +155,8 @@ func (e *Executor) executarFerramenta(ctx context.Context, ferramenta string, ar
 		return e.listarArquivos(args)
 	case "escrever_arquivo":
 		return e.escreverArquivo(args)
+	case "salvar_anexo":
+		return e.salvarAnexo(args)
 	case "apagar_arquivo":
 		return e.apagarArquivo(args)
 	case "instalar_pacote":
@@ -381,6 +385,48 @@ func (e *Executor) escreverArquivo(args map[string]json.RawMessage) (string, err
 		return "", fmt.Errorf("não consegui escrever %q: %w", caminho, err)
 	}
 	return fmt.Sprintf("Arquivo salvo: %s (%d bytes).", caminho, len(conteudo)), nil
+}
+
+// salvarAnexo grava um anexo recebido do chat (PDF, imagem, vídeo ou texto)
+// em anexos/<nome> dentro da pasta de trabalho. O conteúdo vem em base64
+// porque pode ser binário. So escreve dentro da pasta permitida.
+func (e *Executor) salvarAnexo(args map[string]json.RawMessage) (string, error) {
+	nome, err := textoArg(args, "nome", true)
+	if err != nil {
+		return "", err
+	}
+	nome = strings.TrimSpace(nome)
+	if nome == "" || len(nome) > 200 || nome == "." || nome == ".." || strings.ContainsAny(nome, "/\\\x00") {
+		return "", errors.New("nome de anexo inválido")
+	}
+	bruto, err := textoArg(args, "conteudoBase64", true)
+	if err != nil {
+		return "", err
+	}
+	if len(bruto) > limiteAnexoPC*2 {
+		return "", errors.New("anexo grande demais para o agente do PC")
+	}
+	dados, err := base64.StdEncoding.DecodeString(bruto)
+	if err != nil {
+		return "", errors.New("conteúdo do anexo inválido (base64)")
+	}
+	if len(dados) > limiteAnexoPC {
+		return "", fmt.Errorf("anexo grande demais (%d bytes); o limite no agente é de %d bytes", len(dados), limiteAnexoPC)
+	}
+	alvo, err := e.resolver(filepath.Join("anexos", nome), false)
+	if err != nil {
+		return "", err
+	}
+	if info, err := os.Stat(alvo); err == nil && info.IsDir() {
+		return "", fmt.Errorf("%q é uma pasta; não posso gravar o anexo por cima dela", nome)
+	}
+	if err := os.MkdirAll(filepath.Dir(alvo), 0o755); err != nil {
+		return "", fmt.Errorf("não consegui criar a pasta de anexos: %w", err)
+	}
+	if err := os.WriteFile(alvo, dados, 0o644); err != nil {
+		return "", fmt.Errorf("não consegui salvar o anexo %q: %w", nome, err)
+	}
+	return fmt.Sprintf("Anexo salvo no PC: anexos/%s (%d bytes).", nome, len(dados)), nil
 }
 
 func (e *Executor) apagarArquivo(args map[string]json.RawMessage) (string, error) {

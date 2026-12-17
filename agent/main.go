@@ -24,12 +24,12 @@ import (
 	"time"
 )
 
-const versaoAgente = "1.1.0"
+const versaoAgente = "1.2.0"
 
 const (
 	intervaloMinimoReconexao = 1 * time.Second
 	intervaloMaximoReconexao = 30 * time.Second
-	limiteRespostaHTTP       = 2 << 20
+	limiteRespostaHTTP       = 40 << 20
 )
 
 var idValido = regexp.MustCompile(`^[A-Za-z0-9_.:-]{3,80}$`)

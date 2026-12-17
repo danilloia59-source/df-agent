@@ -48,6 +48,9 @@ const el = {
   formMensagem: $('form-mensagem'),
   entrada: $('entrada'),
   btnEnviar: $('btn-enviar'),
+  btnAnexar: $('btn-anexar'),
+  entradaArquivo: $('entrada-arquivo'),
+  anexosPendentes: $('anexos-pendentes'),
   telaMemoria: $('tela-memoria'),
   btnVoltarChat: $('btn-voltar-chat'),
   formMemoria: $('form-memoria'),
@@ -79,6 +82,10 @@ const estado = {
   memorias: [],
   enviando: false,
   pendenteUsuario: '',
+  pendenteAnexos: [],
+  anexosPendentes: [],
+  anexando: false,
+  anexosLimites: null,
   decisao: { id: null, aprovar: null },
   pollTimer: null,
   pollEmAndamento: false,
@@ -290,6 +297,7 @@ function aplicarDadosSessao(dados) {
   if (!dados) return;
   if (dados.llm) estado.llm = dados.llm;
   if (dados.agente) estado.agente = dados.agente;
+  if (dados.anexos) estado.anexosLimites = dados.anexos;
   if (typeof dados.memoriaQuantidade === 'number') estado.memoriaQuantidade = dados.memoriaQuantidade;
   if (typeof dados.banco === 'string') estado.banco = dados.banco;
 }
@@ -670,9 +678,10 @@ function ajustarAlturaEntrada() {
 
 function atualizarComposer() {
   const ocupado = estado.enviando;
-  const bloqueado = ocupado || !podeConversar();
+  const bloqueado = ocupado || !podeConversar() || estado.anexando;
   el.entrada.disabled = bloqueado;
   el.btnEnviar.disabled = bloqueado;
+  if (el.btnAnexar) el.btnAnexar.disabled = bloqueado;
   el.btnEnviar.classList.toggle('carregando', ocupado);
   el.btnEnviar.setAttribute('aria-label', ocupado ? 'Aguardando resposta' : 'Enviar mensagem');
   el.entrada.placeholder = ocupado
@@ -720,6 +729,64 @@ function criarBoasVindas() {
   return wrap;
 }
 
+function formatarTamanho(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function rotuloAnexo(anexo) {
+  return { pdf: 'PDF', imagem: 'Imagem', video: 'Vídeo', texto: 'Texto' }[anexo.categoria] || 'Arquivo';
+}
+
+function avisoDoAnexo(anexo, { curto = false } = {}) {
+  const partes = [];
+  if (anexo.aviso) partes.push(anexo.aviso);
+  else if (anexo.categoria === 'imagem') partes.push('o modelo não vê imagens: só recebe e guarda');
+  else if (anexo.categoria === 'video') partes.push('vídeo não é analisado: só recebe e guarda');
+  if (anexo.pcCaminho) partes.push(`salvo no PC em ${anexo.pcCaminho}`);
+  else if (anexo.pcErro) partes.push(curto ? 'não foi salvo no PC (agente offline)' : `não foi salvo no PC (${anexo.pcErro})`);
+  return partes.join(' · ');
+}
+
+function criarBlocoAnexos(anexos) {
+  const wrap = criar('div', 'anexos-msg');
+  for (const anexo of anexos) {
+    const item = criar('div', 'anexo-msg');
+    const url = anexo.url || (anexo.id ? `/api/anexos/${encodeURIComponent(anexo.id)}` : '');
+    if (url && anexo.categoria === 'imagem') {
+      const img = document.createElement('img');
+      img.src = url;
+      img.alt = anexo.nome || 'imagem anexada';
+      img.loading = 'lazy';
+      img.className = 'anexo-miniatura';
+      item.appendChild(img);
+    } else if (url && anexo.categoria === 'video') {
+      const video = document.createElement('video');
+      video.src = url;
+      video.controls = true;
+      video.preload = 'metadata';
+      video.className = 'anexo-video';
+      item.appendChild(video);
+    }
+    const rotulo = `${rotuloAnexo(anexo)} · ${anexo.nome || 'arquivo'} (${formatarTamanho(anexo.tamanho)})`;
+    if (url) {
+      const link = criar('a', '', rotulo);
+      link.href = url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      item.appendChild(link);
+    } else {
+      item.appendChild(criar('span', 'anexo-meta', rotulo));
+    }
+    const aviso = avisoDoAnexo(anexo);
+    if (aviso) item.appendChild(criar('span', 'anexo-meta', aviso));
+    wrap.appendChild(item);
+  }
+  return wrap;
+}
+
 function criarBolha(mensagem) {
   const ehUsuario = mensagem.papel === 'user';
   const artigo = criar('article', `msg ${ehUsuario ? 'msg-usuario' : 'msg-assistente'}`);
@@ -732,11 +799,95 @@ function criarBolha(mensagem) {
     avatar.className = 'msg-avatar';
     artigo.appendChild(avatar);
   }
-  const corpo = criar('div', ehUsuario ? 'msg-corpo' : 'msg-corpo markdown');
-  if (ehUsuario) corpo.textContent = mensagem.conteudo;
-  else corpo.innerHTML = renderizarMarkdown(mensagem.conteudo);
-  artigo.appendChild(corpo);
+  const anexos = Array.isArray(mensagem.anexos) ? mensagem.anexos : [];
+  const temTexto = Boolean(String(mensagem.conteudo || '').trim());
+  if (!ehUsuario || temTexto) {
+    const corpo = criar('div', ehUsuario ? 'msg-corpo' : 'msg-corpo markdown');
+    if (ehUsuario) corpo.textContent = mensagem.conteudo;
+    else corpo.innerHTML = renderizarMarkdown(mensagem.conteudo);
+    artigo.appendChild(corpo);
+  }
+  if (anexos.length) artigo.appendChild(criarBlocoAnexos(anexos));
   return artigo;
+}
+
+function renderAnexosPendentes() {
+  if (!el.anexosPendentes) return;
+  el.anexosPendentes.replaceChildren();
+  const lista = estado.anexosPendentes || [];
+  el.anexosPendentes.hidden = !lista.length;
+  for (const anexo of lista) {
+    const chip = criar('div', 'anexo-chip');
+    chip.appendChild(criar('span', 'anexo-nome', anexo.nome || 'arquivo'));
+    chip.appendChild(criar('span', 'anexo-meta', `${rotuloAnexo(anexo)} · ${formatarTamanho(anexo.tamanho)}`));
+    const aviso = avisoDoAnexo(anexo, { curto: true });
+    if (aviso) chip.appendChild(criar('span', 'anexo-aviso', aviso));
+    const remover = criar('button', '', '✕');
+    remover.type = 'button';
+    remover.dataset.removerAnexo = anexo.id;
+    remover.setAttribute('aria-label', `Remover anexo ${anexo.nome || ''}`);
+    chip.appendChild(remover);
+    el.anexosPendentes.appendChild(chip);
+  }
+}
+
+async function anexarArquivos(lista) {
+  const arquivos = [...(lista || [])];
+  if (!arquivos.length || estado.enviando) return;
+  if (!podeConversar()) {
+    toast('O modelo de IA ainda não está configurado no servidor. Defina LLM_API_KEY e reinicie o DF Agent.', 'erro');
+    return;
+  }
+  for (const arquivo of arquivos) {
+    if (!estado.autenticado) return;
+    const limite = estado.anexosLimites;
+    if (limite?.maxArquivoBytes && arquivo.size > limite.maxArquivoBytes) {
+      toast(`"${arquivo.name}" é grande demais. O limite por arquivo é ${limite.maxArquivoMb} MB.`, 'erro');
+      continue;
+    }
+    if (limite?.maxTotalBytes) {
+      const somaAtual = estado.anexosPendentes.reduce((s, a) => s + (Number(a.tamanho) || 0), 0);
+      if (somaAtual + arquivo.size > limite.maxTotalBytes) {
+        toast(`A soma dos anexos passaria do limite total de ${limite.maxTotalMb} MB. Envie a mensagem atual antes de anexar mais.`, 'erro');
+        continue;
+      }
+    }
+    estado.anexando = true;
+    atualizarComposer();
+    toast(`Enviando anexo "${arquivo.name}"...`);
+    try {
+      const resp = await fetch(`/api/anexos?nome=${encodeURIComponent(arquivo.name)}`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'Content-Type': arquivo.type || 'application/octet-stream' },
+        body: arquivo,
+      });
+      let dados = null;
+      try {
+        dados = await resp.json();
+      } catch {
+        dados = null;
+      }
+      if (!resp.ok) {
+        if (resp.status === 401 && estado.autenticado) {
+          mostrarLogin('Sua sessão expirou ou não é mais válida. Entre de novo.');
+        }
+        throw new ApiError(dados?.erro || `Não consegui anexar "${arquivo.name}" (erro ${resp.status}).`, resp.status);
+      }
+      estado.anexosPendentes.push(dados.anexo);
+      const aviso = avisoDoAnexo(dados.anexo, { curto: true });
+      toast(`Anexo "${arquivo.name}" pronto.${aviso ? ` ${aviso}.` : ''}`, 'ok');
+    } catch (erro) {
+      if (estado.autenticado) toast(erro.message || `Não consegui anexar "${arquivo.name}".`, 'erro');
+    } finally {
+      estado.anexando = false;
+      atualizarComposer();
+      renderAnexosPendentes();
+    }
+  }
+  renderAnexosPendentes();
+  if (estado.autenticado && podeConversar() && !estado.enviando) el.entrada.focus();
 }
 
 function criarDigitando() {
@@ -882,13 +1033,16 @@ function renderMensagens() {
   });
   for (const acao of restantes) cont.appendChild(criarCartaoAcao(acao));
 
-  if (estado.pendenteUsuario) cont.appendChild(criarBolha({ papel: 'user', conteudo: estado.pendenteUsuario }));
+  if (estado.pendenteUsuario || estado.pendenteAnexos.length) {
+    cont.appendChild(criarBolha({ papel: 'user', conteudo: estado.pendenteUsuario, anexos: estado.pendenteAnexos }));
+  }
   if (estado.enviando) cont.appendChild(criarDigitando());
 }
 
 async function enviarMensagem(textoBruto) {
   const texto = String(textoBruto ?? '').trim();
-  if (!texto || estado.enviando) return;
+  const anexosParaEnviar = estado.anexosPendentes.slice();
+  if ((!texto && !anexosParaEnviar.length) || estado.enviando || estado.anexando) return;
   if (!podeConversar()) {
     toast('O modelo de IA ainda não está configurado no servidor. Defina LLM_API_KEY e reinicie o DF Agent.', 'erro');
     return;
@@ -896,8 +1050,12 @@ async function enviarMensagem(textoBruto) {
 
   estado.enviando = true;
   estado.pendenteUsuario = texto;
+  estado.pendenteAnexos = anexosParaEnviar;
+  estado.anexosPendentes = [];
+  renderAnexosPendentes();
   el.entrada.value = '';
   ajustarAlturaEntrada();
+  atualizarComposer();
 
   if (!estado.atual) {
     try {
@@ -908,6 +1066,9 @@ async function enviarMensagem(textoBruto) {
     } catch (erro) {
       estado.enviando = false;
       estado.pendenteUsuario = '';
+      estado.pendenteAnexos = [];
+      estado.anexosPendentes = anexosParaEnviar;
+      renderAnexosPendentes();
       if (estado.autenticado) {
         toast(erro.message, 'erro');
         mostrarTelaChat();
@@ -927,11 +1088,12 @@ async function enviarMensagem(textoBruto) {
     const id = estado.atual.conversa.id;
     const dados = await api(`/api/conversas/${encodeURIComponent(id)}/mensagens`, {
       metodo: 'POST',
-      corpo: { conteudo: texto },
+      corpo: { conteudo: texto, anexos: anexosParaEnviar.map((a) => a.id) },
     });
     estado.atual = dados;
     estado.enviando = false;
     estado.pendenteUsuario = '';
+    estado.pendenteAnexos = [];
     await carregarConversas();
     await atualizarStatus();
     if (!estado.autenticado) return;
@@ -942,6 +1104,9 @@ async function enviarMensagem(textoBruto) {
   } catch (erro) {
     estado.enviando = false;
     estado.pendenteUsuario = '';
+    estado.pendenteAnexos = [];
+    estado.anexosPendentes = anexosParaEnviar;
+    renderAnexosPendentes();
     if (!estado.autenticado) return;
     toast(erro.message, 'erro');
     try {
@@ -1122,11 +1287,31 @@ el.formMensagem.addEventListener('submit', (evento) => {
   enviarMensagem(el.entrada.value);
 });
 
+el.btnAnexar?.addEventListener('click', () => {
+  if (estado.enviando || estado.anexando || !podeConversar()) return;
+  el.entradaArquivo?.click();
+});
+
+el.entradaArquivo?.addEventListener('change', () => {
+  const arquivos = el.entradaArquivo.files ? [...el.entradaArquivo.files] : [];
+  el.entradaArquivo.value = '';
+  anexarArquivos(arquivos);
+});
+
+el.anexosPendentes?.addEventListener('click', (evento) => {
+  const alvo = evento.target instanceof Element ? evento.target.closest('[data-remover-anexo]') : null;
+  if (!alvo) return;
+  const id = alvo.dataset.removerAnexo;
+  estado.anexosPendentes = estado.anexosPendentes.filter((a) => a.id !== id);
+  renderAnexosPendentes();
+  atualizarComposer();
+});
+
 el.entrada.addEventListener('input', ajustarAlturaEntrada);
 el.entrada.addEventListener('keydown', (evento) => {
   if (evento.key === 'Enter' && !evento.shiftKey && !evento.isComposing) {
     evento.preventDefault();
-    if (!estado.enviando && el.entrada.value.trim()) enviarMensagem(el.entrada.value);
+    if (!estado.enviando && (el.entrada.value.trim() || estado.anexosPendentes.length)) enviarMensagem(el.entrada.value);
   }
 });
 

@@ -103,7 +103,12 @@
               <span class="ponto-aviso" aria-hidden="true"></span>
               <span>Agente do PC offline. Inicie o DF Agent no Windows para o assistente executar comandos e mexer em arquivos.</span>
             </div>
+            <div id="anexos-pendentes" class="anexos-pendentes" hidden></div>
             <form id="form-mensagem" class="composer">
+              <button id="btn-anexar" class="btn-anexar" type="button" aria-label="Anexar arquivo" title="Anexar arquivo: PDF, imagem, vídeo ou texto">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11l-8.5 8.5a5 5 0 0 1-7-7L14 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L15 6.5"/></svg>
+              </button>
+              <input id="entrada-arquivo" type="file" multiple hidden accept=".pdf,.txt,.md,.markdown,.csv,.tsv,.json,.xml,.log,.yaml,.yml,.ini,.toml,.cfg,.conf,.js,.mjs,.cjs,.ts,.tsx,.jsx,.py,.java,.c,.h,.cpp,.hpp,.cs,.go,.rs,.rb,.php,.html,.htm,.css,.scss,.sql,.sh,.bash,.bat,.cmd,.ps1,.srt,.vtt,.png,.jpg,.jpeg,.gif,.webp,.bmp,.svg,.heic,.heif,.tif,.tiff,.ico,.mp4,.webm,.mov,.mkv,.avi,.m4v,.mpeg,.mpg,.3gp,.wmv,text/*,application/pdf,image/*,video/*" />
               <textarea id="entrada" rows="1" maxlength="8000" placeholder="Fale com o DF Agent..." aria-label="Mensagem"></textarea>
               <button id="btn-enviar" class="btn-enviar" type="submit" aria-label="Enviar mensagem">
                 <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 12l16-8-6 8 6 8-16-8z" fill="currentColor"/></svg>

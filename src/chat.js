@@ -16,6 +16,7 @@ import { pesquisarWeb } from './search.js';
 import { consultarGitHub } from './github.js';
 import { AgenteOfflineError } from './agent-hub.js';
 import { limitarHistorico, podarResultadosAntigos } from './contexto.js';
+import { blocoParaModeloAnexo } from './anexos.js';
 
 const LIMITE_RESULTADO = 12_000;
 const RESUMO_MAX_TOKENS = 600;
@@ -76,15 +77,23 @@ function gerarTitulo(texto) {
 }
 
 export function criarMotorChat({ config, store, llm, hub, logger = console }) {
-  function historicoParaModelo(mensagens) {
+  function historicoParaModelo(mensagens, anexosPorMensagem = new Map()) {
+    // Mensagens com anexo podem passar do limite normal de caracteres para o
+    // texto extraído (PDF/texto) caber até ATTACH_TEXT_MAX_CHARS; o teto total
+    // do contexto continua valendo.
+    const limitePorMensagem = config.mensagemMaxChars + config.anexoTextoMaxChars;
     const { mensagens: historico, omitidas } = limitarHistorico(
-      mensagens.map((m) => ({
-        papel: m.papel === 'assistant' ? 'assistant' : 'user',
-        content: String(m.conteudo ?? ''),
-      })),
+      mensagens.map((m) => {
+        const blocos = (anexosPorMensagem.get(m.id) || []).map((a) =>
+          blocoParaModeloAnexo(a, { textoMaxChars: config.anexoTextoMaxChars }),
+        );
+        let content = truncar(m.conteudo, config.mensagemMaxChars, false);
+        if (blocos.length) content = `${content}${content ? '\n\n' : ''}${blocos.join('\n\n')}`;
+        return { papel: m.papel === 'assistant' ? 'assistant' : 'user', content };
+      }),
       {
         limiteMensagens: config.historicoLimite,
-        maxCharsPorMensagem: config.mensagemMaxChars,
+        maxCharsPorMensagem: limitePorMensagem,
         maxCharsTotal: config.contextoMaxChars,
       },
     );
@@ -95,8 +104,18 @@ export function criarMotorChat({ config, store, llm, hub, logger = console }) {
   }
 
   async function montarMensagensBase(conversaId) {
-    let [mensagens, memorias] = await Promise.all([store.listarMensagens(conversaId), store.listarMemorias()]);
-    const { historico, omitidas } = historicoParaModelo(mensagens);
+    let [mensagens, memorias, anexos] = await Promise.all([
+      store.listarMensagens(conversaId),
+      store.listarMemorias(),
+      store.listarAnexosConversa(conversaId),
+    ]);
+    const anexosPorMensagem = new Map();
+    for (const a of anexos) {
+      if (!a.mensagem_id) continue;
+      if (!anexosPorMensagem.has(a.mensagem_id)) anexosPorMensagem.set(a.mensagem_id, []);
+      anexosPorMensagem.get(a.mensagem_id).push(a);
+    }
+    const { historico, omitidas } = historicoParaModelo(mensagens, anexosPorMensagem);
 
     // Se sobrou histórico antigo fora da janela enviada, garante que ele está
     // coberto pelo resumo da conversa antes de chamar o modelo.
@@ -309,18 +328,44 @@ export function criarMotorChat({ config, store, llm, hub, logger = console }) {
     return memoria;
   }
 
-  async function enviarMensagem(conversaId, conteudoBruto) {
+  async function enviarMensagem(conversaId, conteudoBruto, { anexos = [] } = {}) {
     const conversa = await store.obterConversa(conversaId);
     if (!conversa) throw new ErroNaoEncontrado('Conversa não encontrada.');
     const conteudo = String(conteudoBruto ?? '').trim();
-    if (!conteudo) throw new ErroValidacao('Escreva uma mensagem antes de enviar.');
+    const idsAnexos = [...new Set((Array.isArray(anexos) ? anexos : []).filter((x) => typeof x === 'string' && x))];
+    if (!conteudo && !idsAnexos.length) {
+      throw new ErroValidacao('Escreva uma mensagem ou anexe um arquivo antes de enviar.');
+    }
     if (conteudo.length > 8000) throw new ErroValidacao('Mensagem grande demais (limite de 8.000 caracteres).');
+
+    let totalAnexos = 0;
+    let primeiroNomeAnexo = '';
+    for (const id of idsAnexos) {
+      const anexo = await store.obterAnexo(id);
+      if (!anexo || anexo.mensagem_id) {
+        throw new ErroValidacao('Anexo inválido ou já enviado. Anexe o arquivo de novo.');
+      }
+      totalAnexos += Number(anexo.tamanho || 0);
+      if (!primeiroNomeAnexo) primeiroNomeAnexo = anexo.nome || 'arquivo';
+    }
+    if (totalAnexos > config.anexosMaxTotalBytes) {
+      throw new ErroValidacao(
+        `A soma dos anexos passou do limite total de ${Math.round(config.anexosMaxTotalBytes / (1024 * 1024))} MB.`,
+      );
+    }
 
     const totalAntes = await store.contarMensagens(conversaId);
     if (totalAntes === 0) {
-      await store.atualizarTituloConversa(conversaId, gerarTitulo(conteudo));
+      const titulo = conteudo || `Anexo: ${primeiroNomeAnexo}`;
+      await store.atualizarTituloConversa(conversaId, gerarTitulo(titulo));
     }
     const mensagemUsuario = await store.adicionarMensagem(conversaId, 'user', conteudo);
+    if (idsAnexos.length) {
+      const vinculados = await store.vincularAnexos(idsAnexos, conversaId, mensagemUsuario.id);
+      if (vinculados !== idsAnexos.length) {
+        throw new ErroValidacao('Anexo inválido ou já enviado. Anexe o arquivo de novo.');
+      }
+    }
     const resultado = await turnoComModelo(conversaId);
     return { mensagemUsuario, ...resultado };
   }

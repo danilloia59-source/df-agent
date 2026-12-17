@@ -1,6 +1,7 @@
 import http from 'node:http';
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { APP_NAME, APP_VERSION, infoPublicaLLM } from './config.js';
 import { abrirBanco } from './db.js';
@@ -8,6 +9,15 @@ import { criarLLM, LLMError } from './llm.js';
 import { criarHubAgentes } from './agent-hub.js';
 import { criarMotorChat, ErroConflito, ErroNaoEncontrado, ErroValidacao } from './chat.js';
 import { rotuloFerramenta } from './tools.js';
+import {
+  DESCRICAO_TIPOS_ACEITOS,
+  classificarAnexo,
+  extensaoSegura,
+  extrairTextoPdf,
+  extrairTextoSimples,
+  nomeOriginalLimpo,
+  nomeParaPc,
+} from './anexos.js';
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public/', import.meta.url));
 const COOKIE_SESSAO = 'df_sessao';
@@ -101,6 +111,21 @@ function mapearAcao(a) {
   };
 }
 
+function mapearAnexo(a) {
+  return {
+    id: a.id,
+    nome: a.nome,
+    tipo: a.tipo,
+    categoria: a.categoria,
+    tamanho: Number(a.tamanho || 0),
+    aviso: a.aviso || '',
+    pcCaminho: a.pc_caminho || '',
+    pcErro: a.pc_erro || '',
+    criadaEm: a.criada_em,
+    url: `/api/anexos/${a.id}`,
+  };
+}
+
 function mapearConversa(c) {
   return {
     id: c.id,
@@ -121,6 +146,8 @@ function extrairBearer(req) {
 export async function criarServidor(config, { logger = console } = {}) {
   const store = await abrirBanco(config);
   await store.limparSessoesExpiradas();
+  const anexosDir = path.join(config.dataDir, 'anexos');
+  await mkdir(anexosDir, { recursive: true });
   const llm = criarLLM(config);
   const hub = criarHubAgentes({ limiteSaida: config.agenteSaidaMaxChars });
   const motor = criarMotorChat({ config, store, llm, hub, logger });
@@ -209,7 +236,39 @@ export async function criarServidor(config, { logger = console } = {}) {
       agente: hub.status(),
       memoriaQuantidade: memorias.length,
       banco: store.backend,
+      anexos: {
+        maxArquivoMb: Math.round(config.anexosMaxArquivoBytes / (1024 * 1024)),
+        maxTotalMb: Math.round(config.anexosMaxTotalBytes / (1024 * 1024)),
+        maxArquivoBytes: config.anexosMaxArquivoBytes,
+        maxTotalBytes: config.anexosMaxTotalBytes,
+        tipos: DESCRICAO_TIPOS_ACEITOS,
+      },
     };
+  }
+
+  function lerCorpoBruto(req, limite = config.anexosMaxArquivoBytes) {
+    return new Promise((resolve, reject) => {
+      const partes = [];
+      let total = 0;
+      let excedeu = false;
+      req.on('data', (parte) => {
+        if (excedeu) return;
+        total += parte.length;
+        if (total > limite) {
+          excedeu = true;
+          const erro = new HttpError(413, 'Arquivo grande demais.');
+          reject(erro);
+          return;
+        }
+        partes.push(parte);
+      });
+      req.on('end', () => {
+        if (!excedeu) resolve(Buffer.concat(partes));
+      });
+      req.on('error', (erro) => {
+        if (!excedeu) reject(erro);
+      });
+    });
   }
 
   async function lerCorpoJson(req, limite = LIMITE_CORPO_PADRAO) {
@@ -253,10 +312,20 @@ export async function criarServidor(config, { logger = console } = {}) {
   async function montarConversa(id) {
     const conversa = await store.obterConversa(id);
     if (!conversa) throw new ErroNaoEncontrado('Conversa não encontrada.');
-    const [mensagens, acoes] = await Promise.all([store.listarMensagens(id), store.listarAcoes(id)]);
+    const [mensagens, acoes, anexos] = await Promise.all([
+      store.listarMensagens(id),
+      store.listarAcoes(id),
+      store.listarAnexosConversa(id),
+    ]);
+    const anexosPorMensagem = new Map();
+    for (const a of anexos) {
+      if (!a.mensagem_id) continue;
+      if (!anexosPorMensagem.has(a.mensagem_id)) anexosPorMensagem.set(a.mensagem_id, []);
+      anexosPorMensagem.get(a.mensagem_id).push(mapearAnexo(a));
+    }
     return {
       conversa: mapearConversa(conversa),
-      mensagens: mensagens.map(mapearMensagem),
+      mensagens: mensagens.map((m) => ({ ...mapearMensagem(m), anexos: anexosPorMensagem.get(m.id) || [] })),
       acoes: acoes.map(mapearAcao),
     };
   }
@@ -356,6 +425,137 @@ export async function criarServidor(config, { logger = console } = {}) {
       return responderJson(res, 200, { ok: true, cancelados, agente: hub.status() });
     }
 
+    if (metodo === 'POST' && rota === '/api/anexos') {
+      const nome = nomeOriginalLimpo(url.searchParams.get('nome') || 'arquivo');
+      const tipo = String(req.headers['content-type'] || 'application/octet-stream')
+        .split(';')[0]
+        .trim()
+        .toLowerCase()
+        .slice(0, 100);
+      const categoria = classificarAnexo(nome, tipo);
+      if (!categoria) {
+        throw new HttpError(400, `Tipo de arquivo não aceito. Envie ${DESCRICAO_TIPOS_ACEITOS}.`);
+      }
+      const maxArquivoMb = Math.round(config.anexosMaxArquivoBytes / (1024 * 1024));
+      const maxTotalMb = Math.round(config.anexosMaxTotalBytes / (1024 * 1024));
+
+      // Limpa anexos pendentes antigos (enviados e nunca usados) e soma os atuais.
+      const pendentes = [];
+      const agora = Date.now();
+      for (const p of await store.listarAnexosPendentes(0)) {
+        if (agora - Number(p.criada_em || 0) > 2 * 60 * 60 * 1000) {
+          await store.excluirAnexo(p.id);
+          await unlink(path.join(anexosDir, p.arquivo)).catch(() => {});
+        } else {
+          pendentes.push(p);
+        }
+      }
+      const totalPendente = pendentes.reduce((s, p) => s + Number(p.tamanho || 0), 0);
+      if (totalPendente >= config.anexosMaxTotalBytes) {
+        throw new HttpError(
+          413,
+          `Limite total de anexos atingido (${maxTotalMb} MB). Envie a mensagem atual ou remova algum anexo antes de anexar mais.`,
+        );
+      }
+
+      let buffer;
+      try {
+        buffer = await lerCorpoBruto(req, config.anexosMaxArquivoBytes);
+      } catch (erro) {
+        if (erro?.status === 413) {
+          throw new HttpError(413, `Arquivo grande demais: o limite por arquivo é ${maxArquivoMb} MB.`);
+        }
+        throw erro;
+      }
+      if (!buffer.length) throw new HttpError(400, 'O arquivo está vazio.');
+      if (totalPendente + buffer.length > config.anexosMaxTotalBytes) {
+        throw new HttpError(
+          413,
+          `A soma dos anexos passou do limite total de ${maxTotalMb} MB. Envie a mensagem atual antes de anexar mais arquivos.`,
+        );
+      }
+
+      let texto = null;
+      let aviso = null;
+      if (categoria === 'pdf') {
+        const extraido = await extrairTextoPdf(buffer, { maxChars: config.anexoTextoMaxChars });
+        if (extraido.texto) texto = extraido.texto;
+        else if (extraido.erro) aviso = 'Não consegui ler o texto deste PDF (parece corrompido ou protegido).';
+        else aviso = 'Este PDF não tem texto extraível (pode ser escaneado, só imagens).';
+      } else if (categoria === 'texto') {
+        const extraido = extrairTextoSimples(buffer, { maxChars: config.anexoTextoMaxChars });
+        if (extraido.texto) texto = extraido.texto;
+        else aviso = 'Não consegui ler o texto deste arquivo (parece binário ou vazio).';
+      }
+
+      const id = randomUUID();
+      const arquivo = `${id}${extensaoSegura(nome, tipo)}`;
+      await writeFile(path.join(anexosDir, arquivo), buffer);
+
+      let pcCaminho = null;
+      let pcErro = null;
+      if (hub.estaOnline()) {
+        try {
+          const nomePc = nomeParaPc(id, nome);
+          const resultado = await hub.enviarComando(
+            'salvar_anexo',
+            { nome: nomePc, conteudoBase64: buffer.toString('base64') },
+            { timeoutMs: config.tempoAgenteMs },
+          );
+          if (resultado.ok) pcCaminho = `anexos/${nomePc}`;
+          else pcErro = String(resultado.erro || 'falha ao salvar no PC').slice(0, 300);
+        } catch (erro) {
+          pcErro = `o agente do PC não confirmou o salvamento (${erro?.message || erro})`.slice(0, 300);
+        }
+      } else {
+        pcErro = 'agente do PC offline; salvo só no servidor';
+      }
+
+      const anexo = await store.criarAnexo({
+        id,
+        nome,
+        tipo,
+        categoria,
+        tamanho: buffer.length,
+        arquivo,
+        texto,
+        aviso,
+        pcCaminho,
+        pcErro,
+      });
+      return responderJson(res, 201, { anexo: mapearAnexo(anexo) });
+    }
+
+    if (partes[1] === 'anexos' && partes[2] && metodo === 'GET' && partes.length === 3) {
+      const anexo = await store.obterAnexo(partes[2]);
+      if (!anexo) throw new ErroNaoEncontrado('Anexo não encontrado.');
+      let dados;
+      try {
+        dados = await readFile(path.join(anexosDir, anexo.arquivo));
+      } catch {
+        throw new ErroNaoEncontrado('Arquivo do anexo não encontrado no servidor.');
+      }
+      const tipoOriginal = String(anexo.tipo || '').toLowerCase();
+      let tipoResposta = 'application/octet-stream';
+      if (anexo.categoria === 'pdf') tipoResposta = 'application/pdf';
+      else if (anexo.categoria === 'imagem' && tipoOriginal.startsWith('image/') && !tipoOriginal.includes('svg')) {
+        tipoResposta = tipoOriginal;
+      } else if (anexo.categoria === 'video' && tipoOriginal.startsWith('video/')) {
+        tipoResposta = tipoOriginal;
+      } else if (anexo.categoria === 'texto') {
+        tipoResposta = 'text/plain; charset=utf-8';
+      }
+      const nomeAscii = String(anexo.nome || 'anexo').replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
+      res.writeHead(200, {
+        'Content-Type': tipoResposta,
+        'Content-Length': dados.length,
+        'Content-Disposition': `inline; filename="${nomeAscii}"; filename*=UTF-8''${encodeURIComponent(anexo.nome || 'anexo')}`,
+        'Cache-Control': 'private, max-age=60',
+      });
+      res.end(dados);
+      return;
+    }
+
     if (metodo === 'GET' && rota === '/api/conversas') {
       const conversas = await store.listarConversas();
       return responderJson(res, 200, {
@@ -388,13 +588,17 @@ export async function criarServidor(config, { logger = console } = {}) {
         return responderJson(res, 200, await montarConversa(conversaId));
       }
       if (metodo === 'DELETE' && partes.length === 3) {
+        const anexos = await store.listarAnexosConversa(conversaId);
         const existia = await store.excluirConversa(conversaId);
         if (!existia) throw new ErroNaoEncontrado('Conversa não encontrada.');
+        await Promise.all(anexos.map((a) => unlink(path.join(anexosDir, a.arquivo)).catch(() => {})));
         return responderJson(res, 200, { ok: true });
       }
       if (metodo === 'POST' && partes.length === 4 && partes[3] === 'mensagens') {
         const corpo = await lerCorpoJson(req, 100_000);
-        await motor.enviarMensagem(conversaId, corpo.conteudo);
+        await motor.enviarMensagem(conversaId, corpo.conteudo, {
+          anexos: Array.isArray(corpo.anexos) ? corpo.anexos.filter((x) => typeof x === 'string') : [],
+        });
         return responderJson(res, 200, await montarConversa(conversaId));
       }
     }
