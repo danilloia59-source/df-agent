@@ -192,6 +192,78 @@ async function mockChat({ messages }) {
   );
 }
 
+// Erros do pedido (mensagem grande demais no 400/413) e recusas do modelo não
+// devem trocar de provedor: o próximo também recusaria, e a troca só esconderia
+// o problema real. Limite/cota (429 ou mensagem de cota), timeout, rede, 5xx e
+// problemas de chave/créditos/modelo do provedor podem cair para o próximo.
+const PADRAO_RECUSA_MODELO =
+  /\b(refus\w*|content[\s_-]?policy|policy[\s_-]?violation|safety|moderation|content[\s_-]?filter|blocked by|prohibited|not allowed|violates? (our )?(usage|content) polic)/i;
+const PADRAO_PEDIDO_GRANDE =
+  /context[\s_-]?length|maximum context|context window|too long|too large|payload too large|request entity too large|reduce the length|message size/i;
+
+export function deveTentarProximo(erro) {
+  const status = Number(erro?.status || 0);
+  const detalhe = String(erro?.detalhe || '');
+  if (status === 400 || status === 413) return false;
+  if (PADRAO_PEDIDO_GRANDE.test(detalhe)) return false;
+  if (PADRAO_RECUSA_MODELO.test(detalhe)) return false;
+  if (status >= 400 && status < 500) {
+    return [401, 402, 403, 404, 408, 409, 429].includes(status);
+  }
+  // 5xx do provedor e status 0 (timeout, sem conexão, resposta inválida).
+  return true;
+}
+
+// Nome curto do provedor para o aviso no chat (ex.: Inferway, Groq, OpenRouter).
+function nomeCurtoOpcao(op) {
+  if (op.provedor === 'groq') return 'Groq';
+  if (op.provedor === 'openrouter') return 'OpenRouter';
+  if (op.provedor === 'gemini') return 'Gemini';
+  if (op.provedor === 'custom') {
+    try {
+      const hostname = new URL(op.baseUrl).hostname;
+      const local = /^(\d{1,3}\.){3}\d{1,3}$/.test(hostname) || hostname === 'localhost' || !hostname.includes('.');
+      if (!local) {
+        const host = hostname.replace(/^api\./i, '').split('.')[0];
+        if (host) return host.charAt(0).toUpperCase() + host.slice(1);
+      }
+    } catch {
+      // baseUrl inválida: cai no nome abaixo
+    }
+    // Sem domínio (ex.: servidor local de teste), usa o nome conhecido do preset.
+    if (/qwen.*uncensored|uncensored.*qwen/i.test(String(op.modelo || '')) || /qwen/i.test(String(op.nome || ''))) {
+      return 'Inferway';
+    }
+    return 'provedor atual';
+  }
+  return op.provedorNome || op.nome || 'provedor';
+}
+
+function artigoDo(nome) {
+  return /openrouter|gemini/i.test(String(nome || '')) ? 'do' : 'da';
+}
+
+function noProvedor(nome) {
+  return /openrouter|gemini/i.test(String(nome || '')) ? `no ${nome}` : `na ${nome}`;
+}
+
+// Frase curta do motivo da troca, para a linha de aviso no chat.
+function motivoCurto(erro, deCurto) {
+  const status = Number(erro?.status || 0);
+  const msg = String(erro?.message || '');
+  const detalhe = String(erro?.detalhe || '');
+  if (status === 429 || /quota|rate[\s_-]?limit|limite (de uso|di[aá]rio)|daily limit|tokens? per day|too many requests|esgotad/i.test(detalhe)) {
+    return `Limite ${artigoDo(deCurto)} ${deCurto} atingido`;
+  }
+  if (status >= 500) return `${deCurto} está com problema`;
+  if (status === 401 || status === 403) return `Chave ${artigoDo(deCurto)} ${deCurto} recusada`;
+  if (status === 402) return `Sem créditos ${noProvedor(deCurto)}`;
+  if (status === 404) return `Modelo não encontrado ${noProvedor(deCurto)}`;
+  if (/demorou demais/i.test(msg)) return `${deCurto} demorou demais para responder`;
+  if (/não consegui falar/i.test(msg)) return `Sem conexão ${artigoDo(deCurto)} ${deCurto}`;
+  return `${deCurto} falhou agora`;
+}
+
 // Traduz a falha do provedor para uma frase curta e simples (sem detalhe técnico).
 function motivoSimples(erro) {
   const status = Number(erro?.status || 0);
@@ -354,9 +426,10 @@ export function criarLLM(config, { store = null } = {}) {
     if (opcoes.length === 1 && opcoes[0].mock) {
       return mockChat({ messages, tools });
     }
-    let ultimoErro = null;
-    let ultimoNome = '';
-    for (let i = 0; i < opcoes.length; i++) {
+          let ultimoErro = null;
+      let primeiroErro = null;
+      let ultimoNome = '';
+      for (let i = 0; i < opcoes.length; i++) {
       const op = opcoes[i];
       const payload = { model: op.modelo, messages, stream: false };
       if (Number.isFinite(temperature)) payload.temperature = temperature;
@@ -373,18 +446,28 @@ export function criarLLM(config, { store = null } = {}) {
         const resposta = await chamarOpenAICompativel(op, payload, { timeoutMs, maxTentativas: ehUltimo ? 2 : 1 });
         const usado = { ...resposta, presetId: op.id, provedorNome: op.provedorNome, modelo: op.modelo };
         if (i === 0) return usado;
+        const deCurto = nomeCurtoOpcao(opcoes[0]);
+        const paraCurto = nomeCurtoOpcao(op);
+        const causa = primeiroErro || ultimoErro;
         return {
           ...usado,
           fallback: {
             de: opcoes[0].nome,
+            deCurto,
             para: op.nome,
-            motivo: motivoSimples(ultimoErro),
+            paraCurto,
+            motivo: motivoSimples(causa),
+            avisoCurto: `${motivoCurto(causa, deCurto)}. Resposta veio ${artigoDo(paraCurto)} ${paraCurto}.`,
           },
         };
       } catch (erro) {
         if (erro?.name !== 'LLMError') throw erro;
+        if (!primeiroErro) primeiroErro = erro;
         ultimoErro = erro;
         ultimoNome = op.nome;
+        // Erro do pedido (400/413, mensagem grande) ou recusa do modelo:
+        // não faz fallback; mostra o erro original.
+        if (!deveTentarProximo(erro)) throw erro;
         if (ehUltimo) {
           if (opcoes.length === 1) throw erro;
           const nomes = opcoes.map((o) => o.nome).join(', ');

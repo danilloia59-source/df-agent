@@ -22,7 +22,8 @@ import { blocoParaModeloAnexo } from './anexos.js';
 import { montarResumoDaTarefa } from './resumoTarefa.js';
 
 function linhaAvisoFallback(f) {
-  return `> **Aviso:** o modelo escolhido (${f.de}) falhou agora (${f.motivo}). Usei o ${f.para} para continuar sem perder a conversa.`;
+  const base = `> **Aviso:** o modelo escolhido (${f.de}) falhou agora (${f.motivo}). Usei o ${f.para} para continuar sem perder a conversa.`;
+  return f.avisoCurto ? `${base} ${f.avisoCurto}` : base;
 }
 
 const LIMITE_RESULTADO = 12_000;
