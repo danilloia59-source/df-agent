@@ -69,6 +69,16 @@ const SCHEMA = [
     valor TEXT NOT NULL,
     atualizada_em INTEGER NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS consumo_tokens (
+    dia TEXT NOT NULL,
+    provedor TEXT NOT NULL,
+    modelo TEXT NOT NULL,
+    chamadas INTEGER NOT NULL DEFAULT 0,
+    tokens_pedido INTEGER NOT NULL DEFAULT 0,
+    tokens_resposta INTEGER NOT NULL DEFAULT 0,
+    atualizado_em INTEGER NOT NULL,
+    PRIMARY KEY (dia, provedor, modelo)
+  )`,
 ];
 
 function agoraMs() {
@@ -217,6 +227,42 @@ export async function abrirBanco(config) {
       await run('DELETE FROM mensagens WHERE conversa_id = ?', [id]);
       const r = await run('DELETE FROM conversas WHERE id = ?', [id]);
       return r.mudancas > 0;
+    },
+
+    // -------------------------------------------------------------- consumo
+    async registrarConsumo({
+      provedor,
+      modelo,
+      tokensPedido = 0,
+      tokensResposta = 0,
+      chamadas = 1,
+      dia = new Date().toISOString().slice(0, 10),
+      ts = agoraMs(),
+    }) {
+      await run(
+        `INSERT INTO consumo_tokens (dia, provedor, modelo, chamadas, tokens_pedido, tokens_resposta, atualizado_em)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(dia, provedor, modelo) DO UPDATE SET
+           chamadas = chamadas + excluded.chamadas,
+           tokens_pedido = tokens_pedido + excluded.tokens_pedido,
+           tokens_resposta = tokens_resposta + excluded.tokens_resposta,
+           atualizado_em = excluded.atualizado_em`,
+        [
+          String(dia),
+          String(provedor || 'desconhecido'),
+          String(modelo || 'desconhecido'),
+          Math.max(0, Math.floor(Number(chamadas) || 0)),
+          Math.max(0, Math.floor(Number(tokensPedido) || 0)),
+          Math.max(0, Math.floor(Number(tokensResposta) || 0)),
+          ts,
+        ],
+      );
+    },
+    async listarConsumoDia(dia = new Date().toISOString().slice(0, 10)) {
+      return all(
+        'SELECT dia, provedor, modelo, chamadas, tokens_pedido, tokens_resposta, atualizado_em FROM consumo_tokens WHERE dia = ? ORDER BY provedor ASC, modelo ASC',
+        [String(dia)],
+      );
     },
 
     // -------------------------------------------------------------- ajustes

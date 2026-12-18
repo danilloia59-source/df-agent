@@ -311,6 +311,52 @@ export function carregarConfig(env = process.env) {
           String(env.OPENROUTER_MODEL || '').trim() || (provedor === 'openrouter' ? modelo : '') || 'openrouter/free',
         baseUrl: (provedor === 'openrouter' ? baseUrl : String(env.OPENROUTER_BASE_URL || PROVEDORES.openrouter.baseUrl)).trim().replace(/\/+$/, ''),
       },
+      // Conta 2 da Inferway (mesma LLM_BASE_URL, chave e modelo próprios;
+      // LLM_MODEL_2 é opcional e usa o modelo atual quando não informado).
+      inferway2: {
+        apiKey: String(env.LLM_API_KEY_2 || '').trim(),
+        modelo: String(env.LLM_MODEL_2 || '').trim() || modelo,
+        baseUrl: (String(env.LLM_BASE_URL_2 || (provedor === 'custom' ? baseUrl : '')).trim()).replace(/\/+$/, ''),
+      },
+      // Malibu: reserva gratuita com ferramentas (GLM-5.3-Flash uncensored).
+      malibu: {
+        apiKey: String(env.MALIBU_API_KEY || '').trim(),
+        modelo: String(env.MALIBU_MODEL || '').trim() || 'glm-5.3-flash-uncensored',
+        baseUrl: (String(env.MALIBU_BASE_URL || 'https://api.malibu.tech/v1').trim() || 'https://api.malibu.tech/v1').replace(/\/+$/, ''),
+      },
+      // Reservas extras opcionais do GLM-5.3-Flash grátis. Sem a chave, são
+      // ignoradas sem erro.
+      nvidia: {
+        apiKey: String(env.NVIDIA_API_KEY || env.NIM_API_KEY || '').trim(),
+        modelo: String(env.NVIDIA_MODEL || '').trim() || 'zai-org/glm-5.3-flash',
+        baseUrl: (String(env.NVIDIA_BASE_URL || 'https://integrate.api.nvidia.com/v1').trim() || 'https://integrate.api.nvidia.com/v1').replace(/\/+$/, ''),
+      },
+      cloudflare: {
+        apiKey: String(env.CLOUDFLARE_API_KEY || '').trim(),
+        accountId: String(env.CLOUDFLARE_ACCOUNT_ID || '').trim(),
+        modelo: String(env.CLOUDFLARE_MODEL || '').trim() || '@cf/zai-org/glm-5.3-flash',
+        baseUrl: (String(
+          env.CLOUDFLARE_BASE_URL ||
+            (String(env.CLOUDFLARE_ACCOUNT_ID || '').trim()
+              ? `https://api.cloudflare.com/client/v4/accounts/${String(env.CLOUDFLARE_ACCOUNT_ID).trim()}/ai/v1`
+              : ''),
+        ).trim()).replace(/\/+$/, ''),
+      },
+      orcarouter: {
+        apiKey: String(env.ORCAROUTER_API_KEY || '').trim(),
+        modelo: String(env.ORCAROUTER_MODEL || '').trim() || 'z-ai/glm-5.3-flash-free',
+        baseUrl: (String(env.ORCAROUTER_BASE_URL || 'https://api.orcarouter.ai/v1').trim() || 'https://api.orcarouter.ai/v1').replace(/\/+$/, ''),
+      },
+      // Teto de gasto: US$ 0,00 por padrão. Todos os provedores da cadeia são
+      // gratuitos; nenhuma opção paga é incluída.
+      gastoMaxUsd: Math.max(0, Number(env.GASTO_MAX_USD || 0) || 0),
+      // Espera curta máxima quando o provedor informa Retry-After/tempo de reset.
+      esperaMaxMs: inteiroEnv(env.CHAT_RETRY_MAX_MS, 60_000, { min: 0, max: 300_000 }),
+      // Tempo padrão de "sem cota" quando o provedor diz limite diário sem hora.
+      semCotaPadraoMs: inteiroEnv(env.CHAT_SEM_COTA_MIN, 360, { min: 1, max: 43_200 }) * 60_000,
+      // Limites de tokens por minuto usados para controle preventivo de contexto.
+      tpmGroq: inteiroEnv(env.CHAT_TPM_GROQ, 8000, { min: 1000, max: 10_000_000 }),
+      tpmPadrao: inteiroEnv(env.CHAT_TPM_PADRAO, 24_000, { min: 1000, max: 10_000_000 }),
     },
   };
 
@@ -383,6 +429,7 @@ export function infoPublicaLLM(config, selecionadoId = '') {
     presets,
     selecionado: Boolean(presetAtivo.selecionado),
     padrao: padrao.id,
+    gastoMaxUsd: llm.gastoMaxUsd ?? 0,
   };
 }
 
@@ -393,7 +440,7 @@ export function opcoesRuntimeLLM(config, selecionadoId = '') {
   const llm = config.llm;
   const padrao = presetPadrao(llm);
   if (llm.modoSimulado) {
-    return { ativoId: 'mock', opcoes: [{ id: 'mock', nome: 'Modo demonstração', provedorNome: 'Demonstração', mock: true }] };
+    return { ativoId: 'mock', opcoes: [{ id: 'mock', nome: 'Modo demonstração', provedorNome: 'Demonstração', mock: true, gratuito: true, custoUsd: 0 }] };
   }
   const ativo = determinarPresetAtivo(llm, selecionadoId);
   const base = {
@@ -407,7 +454,8 @@ export function opcoesRuntimeLLM(config, selecionadoId = '') {
     maxTokens: llm.maxTokens,
   };
   const mapa = new Map();
-  mapa.set(padrao.id, { ...base, id: padrao.id, nome: padrao.nome });
+  const gratuito = { gratuito: true, custoUsd: 0 };
+  mapa.set(padrao.id, { ...base, ...gratuito, id: padrao.id, nome: padrao.nome });
   if (llm.provedor !== 'groq' && llm.groq?.apiKey) {
     mapa.set('groq-gpt-oss-120b', {
       id: 'groq-gpt-oss-120b',
@@ -420,6 +468,7 @@ export function opcoesRuntimeLLM(config, selecionadoId = '') {
       appUrl: llm.appUrl,
       timeoutMs: llm.timeoutMs,
       maxTokens: llm.maxTokens,
+      ...gratuito,
     });
   }
   // Segundo modelo sem censura da Inferway: mesma base URL e mesma chave do
@@ -449,6 +498,7 @@ export function opcoesRuntimeLLM(config, selecionadoId = '') {
       timeoutMs: llm.timeoutMs,
       maxTokens: llm.maxTokens,
       rotulo: ROTULO_INFERWAY_QWEN38,
+      ...gratuito,
     });
   }
   if (llm.provedor !== 'openrouter' && llm.openrouter?.apiKey) {
@@ -463,10 +513,105 @@ export function opcoesRuntimeLLM(config, selecionadoId = '') {
       appUrl: llm.appUrl,
       timeoutMs: llm.timeoutMs,
       maxTokens: llm.maxTokens,
+      ...gratuito,
+    });
+  }
+  // Conta 2 da Inferway: depois do OpenRouter, com chave própria (opcional).
+  if (llm.inferway2?.apiKey && llm.inferway2?.baseUrl && llm.inferway2?.modelo) {
+    mapa.set('inferway-conta2', {
+      id: 'inferway-conta2',
+      nome: 'Inferway conta 2',
+      provedor: 'custom',
+      provedorNome: 'Inferway',
+      baseUrl: llm.inferway2.baseUrl,
+      modelo: llm.inferway2.modelo,
+      apiKey: llm.inferway2.apiKey,
+      appUrl: llm.appUrl,
+      timeoutMs: llm.timeoutMs,
+      maxTokens: llm.maxTokens,
+      rotulo: 'Inferway conta 2',
+      ...gratuito,
+    });
+  }
+  // Malibu (GLM-5.3-Flash uncensored): reserva gratuita com ferramentas.
+  if (llm.malibu?.apiKey && llm.malibu?.baseUrl && llm.malibu?.modelo) {
+    mapa.set('malibu-glm5', {
+      id: 'malibu-glm5',
+      nome: 'Malibu GLM-5.3-Flash',
+      provedor: 'malibu',
+      provedorNome: 'Malibu',
+      baseUrl: llm.malibu.baseUrl,
+      modelo: llm.malibu.modelo,
+      apiKey: llm.malibu.apiKey,
+      appUrl: llm.appUrl,
+      timeoutMs: llm.timeoutMs,
+      maxTokens: llm.maxTokens,
+      rotulo: 'Malibu',
+      ...gratuito,
+    });
+  }
+  // Reservas extras opcionais do GLM-5.3-Flash grátis. Só entram com a chave.
+  if (llm.nvidia?.apiKey && llm.nvidia?.baseUrl && llm.nvidia?.modelo) {
+    mapa.set('nvidia-glm5', {
+      id: 'nvidia-glm5',
+      nome: 'NVIDIA NIM GLM-5.3-Flash',
+      provedor: 'nvidia',
+      provedorNome: 'NVIDIA NIM',
+      baseUrl: llm.nvidia.baseUrl,
+      modelo: llm.nvidia.modelo,
+      apiKey: llm.nvidia.apiKey,
+      appUrl: llm.appUrl,
+      timeoutMs: llm.timeoutMs,
+      maxTokens: llm.maxTokens,
+      rotulo: 'NVIDIA NIM',
+      ...gratuito,
+    });
+  }
+  if (llm.cloudflare?.apiKey && llm.cloudflare?.baseUrl && llm.cloudflare?.modelo) {
+    mapa.set('cloudflare-glm5', {
+      id: 'cloudflare-glm5',
+      nome: 'Cloudflare Workers AI GLM-5.3-Flash',
+      provedor: 'cloudflare',
+      provedorNome: 'Cloudflare Workers AI',
+      baseUrl: llm.cloudflare.baseUrl,
+      modelo: llm.cloudflare.modelo,
+      apiKey: llm.cloudflare.apiKey,
+      appUrl: llm.appUrl,
+      timeoutMs: llm.timeoutMs,
+      maxTokens: llm.maxTokens,
+      rotulo: 'Cloudflare',
+      ...gratuito,
+    });
+  }
+  if (llm.orcarouter?.apiKey && llm.orcarouter?.baseUrl && llm.orcarouter?.modelo) {
+    mapa.set('orcarouter-glm5', {
+      id: 'orcarouter-glm5',
+      nome: 'OrcaRouter GLM-5.3-Flash Free',
+      provedor: 'orcarouter',
+      provedorNome: 'OrcaRouter',
+      baseUrl: llm.orcarouter.baseUrl,
+      modelo: llm.orcarouter.modelo,
+      apiKey: llm.orcarouter.apiKey,
+      appUrl: llm.appUrl,
+      timeoutMs: llm.timeoutMs,
+      maxTokens: llm.maxTokens,
+      rotulo: 'OrcaRouter',
+      ...gratuito,
     });
   }
   const ativoId = mapa.has(ativo.id) ? ativo.id : padrao.id;
-  const ordem = [ativoId, padrao.id, ID_INFERWAY_QWEN38, 'groq-gpt-oss-120b', 'openrouter-free'];
+  const ordem = [
+    ativoId,
+    padrao.id,
+    ID_INFERWAY_QWEN38,
+    'groq-gpt-oss-120b',
+    'openrouter-free',
+    'inferway-conta2',
+    'malibu-glm5',
+    'nvidia-glm5',
+    'cloudflare-glm5',
+    'orcarouter-glm5',
+  ];
   const vistos = new Set();
   const opcoes = [];
   for (const id of ordem) {

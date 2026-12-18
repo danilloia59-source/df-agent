@@ -61,10 +61,11 @@ function resumoCompleto(itens) {
   const limiteAtingido = Boolean(itens.limiteAtingido);
   const maxPassos = itens.maxPassos || 0;
 
-  const feitos = todos.filter((p) => p.ok && !p.pendente && !p.recusado);
-  const falhas = todos.filter((p) => !p.ok && !p.pendente && !p.recusado);
+  const feitos = todos.filter((p) => p.ok && !p.pendente && !p.recusado && !p.repetido);
+  const falhas = todos.filter((p) => !p.ok && !p.pendente && !p.recusado && !p.repetido);
   const recusados = todos.filter((p) => p.recusado);
   const pendentes = todos.filter((p) => p.pendente);
+  const repetidos = todos.filter((p) => p.repetido);
   const testes = todos.filter(ehTeste);
   const comandos = todos.filter((p) => p.ferramenta === 'executar_comando' && !ehTeste(p));
   const leituras = todos.filter((p) => p.ferramenta === 'ler_arquivo' || p.ferramenta === 'listar_arquivos');
@@ -76,8 +77,11 @@ function resumoCompleto(itens) {
   const arquivos = [];
   for (const p of todos) {
     const a = p.args || {};
-    if (p.ferramenta === 'escrever_arquivo' && p.ok) arquivos.push(`${curto(a.caminho, 120)} (criado ou alterado)`);
-    else if (p.ferramenta === 'apagar_arquivo' && p.ok) arquivos.push(`${curto(a.caminho, 120)} (apagado)`);
+    if (p.ferramenta === 'escrever_arquivo' && p.ok) {
+      arquivos.push(`${curto(a.caminho, 120)} (criado ou alterado)${p.caminhoAbsoluto ? ` — ${curto(p.caminhoAbsoluto, 180)}` : ''}`);
+    } else if (p.ferramenta === 'apagar_arquivo' && p.ok) {
+      arquivos.push(`${curto(a.caminho, 120)} (apagado)${p.caminhoAbsoluto ? ` — ${curto(p.caminhoAbsoluto, 180)}` : ''}`);
+    }
     else if (p.ferramenta === 'melhorar_codigo') {
       const lista = Array.isArray(a.alteracoes) ? a.alteracoes.map((x) => curto(x?.caminho, 120)) : [];
       for (const caminho of lista) {
@@ -103,6 +107,12 @@ function resumoCompleto(itens) {
   }
   if (leituras.length) verificacoes.push(`Leituras e listagens no PC: ${leituras.length}.`);
   const verificacoesTexto = verificacoes.join(' ');
+
+  // Saída real dos comandos executados no PC (só quando o agente confirmou).
+  const saidas = todos
+    .filter((p) => p.ferramenta === 'executar_comando' && p.ok && !ehTeste(p) && p.saida)
+    .map((p) => `\`${curto(p.args?.comando, 60)}\` → ${curto(String(p.saida).replace(/\s+/g, ' '), 160)}`);
+  const saidasTexto = listar(saidas, { max: 4 });
 
   // Falhas, recusas e pendências.
   const problemas = [];
@@ -131,10 +141,20 @@ function resumoCompleto(itens) {
   if (limiteAtingido) proximos.push('Peça para continuar de onde parou.');
   const proximosTexto = listar(proximos, { max: 3, separador: ' ' });
 
+  const caminhos = listar(
+    todos
+      .filter((p) => p.caminhoAbsoluto)
+      .map((p) => `${curto(p.args?.caminho || p.ferramenta, 60)} → ${curto(p.caminhoAbsoluto, 180)} (${p.ok && !p.pendente && !p.recusado ? 'executado' : p.pendente ? 'pendente' : p.recusado ? 'recusado' : 'não executado'})`),
+    { max: 4 },
+  );
+
   const linhas = ['**Resumo da tarefa**'];
   if (feitosTexto) linhas.push(`- **Feito:** ${feitosTexto}`);
   if (verificacoesTexto) linhas.push(`- **Testes e verificações:** ${verificacoesTexto}`);
+  if (saidasTexto) linhas.push(`- **Saída dos comandos:** ${saidasTexto}`);
   if (arquivosTexto) linhas.push(`- **Arquivos criados ou alterados:** ${arquivosTexto}`);
+  if (caminhos) linhas.push(`- **Caminhos no PC:** ${caminhos}`);
+  if (repetidos.length) linhas.push(`- **Comandos repetidos evitados:** ${repetidos.length} (não executei o mesmo comando de novo)`);
   if (problemasTexto) linhas.push(`- **Falhou, foi recusado ou ficou pendente:** ${problemasTexto}`);
   if (proximosTexto) linhas.push(`- **Próximos passos:** ${proximosTexto}`);
   if (linhas.length === 1) return '';
@@ -146,9 +166,9 @@ function resumoCompleto(itens) {
  * Cada passo: { ferramenta, args, ok, erro?, pendente?, recusado?, resumo? }.
  * Devolve '' para turnos sem passos (pergunta simples, sem ferramenta).
  */
-export function montarResumoDaTarefa({ passos = [], limiteAtingido = false, maxPassos = 0 } = {}) {
+export function montarResumoDaTarefa({ passos = [], limiteAtingido = false, maxPassos = 0, repetidosEvitados = 0 } = {}) {
   const todos = (Array.isArray(passos) ? passos : []).filter(Boolean);
-  if (!todos.length && !limiteAtingido) return '';
+  if (!todos.length && !limiteAtingido && !repetidosEvitados) return '';
 
   // Turno simples (um passo só): resumo bem curto, sem quadro.
   if (todos.length === 1 && !limiteAtingido) {

@@ -17,9 +17,49 @@ import { consultarGitHub } from './github.js';
 import { AgenteOfflineError } from './agent-hub.js';
 import { executarAutoMelhoria } from './auto-melhoria.js';
 import { executarBackupCodeberg } from './codeberg.js';
-import { limitarHistorico, podarResultadosAntigos } from './contexto.js';
+import { compactarMensagens, limitarHistorico, podarResultadosAntigos, truncarEmPalavra } from './contexto.js';
 import { blocoParaModeloAnexo } from './anexos.js';
 import { montarResumoDaTarefa } from './resumoTarefa.js';
+import { estimarTokensMensagens } from './consumo.js';
+import { LLMError } from './llm.js';
+
+const PADRAO_OVERFLOW =
+  /context[\s_-]?length|maximum context|context window|too long|too large|payload too large|request entity too large|reduce the length|message size|tokens? per minute|por minuto|limite.*minuto/i;
+
+function esperar(ms) {
+  return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
+}
+
+function ehErroDeContexto(erro) {
+  const status = Number(erro?.status || 0);
+  const detalhe = `${erro?.detalhe || ''} ${erro?.message || ''}`;
+  if (status === 400 || status === 413) return true;
+  if (status === 429 && PADRAO_OVERFLOW.test(detalhe)) return true;
+  return false;
+}
+
+function juntarTextoContinuado(anterior, novo) {
+  const a = String(anterior || '');
+  let b = String(novo || '');
+  if (!b) return a;
+  if (!a) return b;
+  // Evita repetir o trecho final que o modelo já tinha dito.
+  const max = Math.min(200, a.length, b.length);
+  for (let n = max; n >= 20; n--) {
+    if (a.slice(-n) === b.slice(0, n)) {
+      b = b.slice(n);
+      break;
+    }
+  }
+  return `${a}${b}`;
+}
+
+function pareceSucesso(texto) {
+  const t = String(texto || '');
+  if (!t.trim()) return false;
+  if (/\b(n[aã]o|sem|falh|erro|offline|recus|nada foi|n[aã]o consegui|pendente|aguardando)\b/i.test(t)) return false;
+  return /\b(conclu[ií]|feito|feita|executad[oa]|instalad[oa]|rodando|de p[ée]|aberto|criad[oa]|salv[oa]|pronto|apagad[oa]|publicad[oa])\b/i.test(t);
+}
 
 function linhaAvisoFallback(f) {
   const base = `> **Aviso:** o modelo escolhido (${f.de}) falhou agora (${f.motivo}). Usei o ${f.para} para continuar sem perder a conversa.`;
@@ -85,16 +125,21 @@ function gerarTitulo(texto) {
 }
 
 export function criarMotorChat({ config, store, llm, hub, logger = console }) {
-  function historicoParaModelo(mensagens, anexosPorMensagem = new Map()) {
+  function historicoParaModelo(mensagens, anexosPorMensagem = new Map(), { ultimaUsuarioId = '' } = {}) {
     // Mensagens com anexo podem passar do limite normal de caracteres para o
     // texto extraído (PDF/texto) caber até ATTACH_TEXT_MAX_CHARS; o teto total
-    // do contexto continua valendo.
+    // do contexto continua valendo. O conteúdo extraído é processado e guardado
+    // uma vez no envio; nas mensagens antigas o arquivo não é reenviado.
     const limitePorMensagem = config.mensagemMaxChars + config.anexoTextoMaxChars;
     const { mensagens: historico, omitidas } = limitarHistorico(
       mensagens.map((m) => {
-        const blocos = (anexosPorMensagem.get(m.id) || []).map((a) =>
-          blocoParaModeloAnexo(a, { textoMaxChars: config.anexoTextoMaxChars }),
-        );
+        const anexos = anexosPorMensagem.get(m.id) || [];
+        const blocos = anexos.map((a) => {
+          if (m.id === ultimaUsuarioId) {
+            return blocoParaModeloAnexo(a, { textoMaxChars: config.anexoTextoMaxChars });
+          }
+          return `[Anexo "${a.nome}" já processado antes (${a.categoria || 'arquivo'}); conteúdo extraído guardado no histórico, arquivo não reenviado.]`;
+        });
         let content = truncar(m.conteudo, config.mensagemMaxChars, false);
         if (blocos.length) content = `${content}${content ? '\n\n' : ''}${blocos.join('\n\n')}`;
         return { papel: m.papel === 'assistant' ? 'assistant' : 'user', content };
@@ -123,7 +168,10 @@ export function criarMotorChat({ config, store, llm, hub, logger = console }) {
       if (!anexosPorMensagem.has(a.mensagem_id)) anexosPorMensagem.set(a.mensagem_id, []);
       anexosPorMensagem.get(a.mensagem_id).push(a);
     }
-    const { historico, omitidas } = historicoParaModelo(mensagens, anexosPorMensagem);
+    const ultimaUsuario = [...mensagens].reverse().find((m) => m.papel === 'user');
+    const { historico, omitidas } = historicoParaModelo(mensagens, anexosPorMensagem, {
+      ultimaUsuarioId: ultimaUsuario?.id || '',
+    });
 
     // Se sobrou histórico antigo fora da janela enviada, garante que ele está
     // coberto pelo resumo da conversa antes de chamar o modelo.
@@ -141,7 +189,11 @@ export function criarMotorChat({ config, store, llm, hub, logger = console }) {
     if (omitidas > 0) {
       sistema += `\n\n## Histórico longo\nAs ${omitidas} mensagens mais antigas desta conversa não foram enviadas para caber no limite do provedor. O resumo da conversa e a memória persistente estão no bloco acima. Se o Danilo citar algo antigo que não está no contexto, diga em uma frase que não tem esse trecho e peça para ele lembrar.`;
     }
-    return [{ role: 'system', content: sistema }, ...historico];
+    return {
+      mensagens: [{ role: 'system', content: sistema }, ...historico],
+      historicoQuantidade: historico.length,
+      omitidas,
+    };
   }
 
   async function salvarResposta(conversaId, conteudo, resumo = '') {
@@ -158,6 +210,7 @@ export function criarMotorChat({ config, store, llm, hub, logger = console }) {
     } catch {
       args = {};
     }
+    const agenteInfo = hub.status().agentes.find((a) => a.online) || null;
     return {
       ferramenta: acao.ferramenta,
       args,
@@ -165,7 +218,20 @@ export function criarMotorChat({ config, store, llm, hub, logger = console }) {
       erro: aprovada && statusFinal !== 'executada' ? resultado : '',
       recusado: !aprovada,
       resumo: args.resumo || '',
+      saida: aprovada && statusFinal === 'executada' ? truncar(resultado, 600) : '',
+      caminhoAbsoluto: ['escrever_arquivo', 'ler_arquivo', 'apagar_arquivo'].includes(acao.ferramenta)
+        ? caminhoAbsolutoNoPc(agenteInfo?.workspace, args.caminho)
+        : '',
     };
+  }
+
+  function caminhoAbsolutoNoPc(workspace, caminho) {
+    const c = String(caminho || '').trim();
+    if (!c) return '';
+    if (/^[A-Za-z]:/.test(c) || c.startsWith('\\\\') || c.startsWith('//') || c.startsWith('/')) return c;
+    const ws = String(workspace || '').trim().replace(/[\\/]+$/, '');
+    if (!ws) return '';
+    return `${ws}\\${c.replace(/^[\\/]+/, '').replace(/\//g, '\\')}`;
   }
 
   async function executarFerramentaSegura(nome, args, { conversaId }) {
@@ -173,21 +239,21 @@ export function criarMotorChat({ config, store, llm, hub, logger = console }) {
       const duplicada = await store.buscarMemoriaDuplicada(args.tipo, args.conteudo);
       if (duplicada) {
         await store.tocarMemoria(duplicada.id);
-        return `Memória já existente (${args.tipo}) atualizada: ${args.conteudo}`;
+        return { saida: `Memória já existente (${args.tipo}) atualizada: ${args.conteudo}`, origem: 'memoria' };
       }
       await store.adicionarMemoria({ tipo: args.tipo, conteudo: args.conteudo, origemConversaId: conversaId });
-      return `Memória salva como ${args.tipo}: ${args.conteudo}`;
+      return { saida: `Memória salva como ${args.tipo}: ${args.conteudo}`, origem: 'memoria' };
     }
     if (nome === 'pesquisar_web') {
-      return pesquisarWeb(args.consulta, { tavilyApiKey: config.tavilyApiKey });
+      return { saida: await pesquisarWeb(args.consulta, { tavilyApiKey: config.tavilyApiKey }), origem: 'web' };
     }
     if (nome === 'consultar_github') {
-      return consultarGitHub(args, { token: config.githubToken });
+      return { saida: await consultarGitHub(args, { token: config.githubToken }), origem: 'github' };
     }
     if (nome === 'backup_codeberg') {
       const backup = await executarBackupCodeberg({ config, logger });
       if (!backup.ok) throw new Error(backup.mensagem);
-      return backup.mensagem;
+      return { saida: backup.mensagem, origem: 'codeberg' };
     }
     if (FERRAMENTAS_AGENTE.has(nome)) {
       if (!hub.estaOnline()) {
@@ -195,36 +261,192 @@ export function criarMotorChat({ config, store, llm, hub, logger = console }) {
           'O agente do PC está offline. Peça ao Danilo para iniciar o DF Agent no Windows e tente de novo quando aparecer "Agente online" no topo do chat.',
         );
       }
+      const agenteInfo = hub.status().agentes.find((a) => a.online) || null;
       const timeoutMs = nome === 'instalar_pacote' ? config.tempoInstalacaoMs : config.tempoAgenteMs;
       const resultado = await hub.enviarComando(nome, args, { timeoutMs });
-      if (!resultado.ok) {
-        throw new Error(resultado.erro || 'O agente no PC não conseguiu concluir a ação.');
+      // Só conta como executado quando o agente do PC confirmou (ok === true).
+      if (resultado?.ok !== true) {
+        throw new Error(resultado?.erro || 'O agente no PC não conseguiu concluir a ação.');
       }
-      return resultado.saida || '(ação concluída sem saída)';
+      const saida = String(resultado.saida || '').trim();
+      return {
+        saida: saida || '(ação concluída sem saída)',
+        origem: 'pc',
+        saidaBruta: saida,
+        confirmado: true,
+        workspace: agenteInfo?.workspace || '',
+        caminhoAbsoluto:
+          nome === 'escrever_arquivo' || nome === 'ler_arquivo' || nome === 'apagar_arquivo'
+            ? caminhoAbsolutoNoPc(agenteInfo?.workspace, args.caminho)
+            : '',
+      };
     }
     throw new Error(`Ferramenta não permitida: ${nome}`);
   }
 
   async function turnoComModelo(conversaId, { notaInterna = null, passosIniciais = [] } = {}) {
-    const mensagens = await montarMensagensBase(conversaId);
+    const base = await montarMensagensBase(conversaId);
+    const mensagens = base.mensagens;
+    const historico = {
+      quantidade: base.historicoQuantidade,
+      resumidaAte: base.omitidas,
+      removidas: 0,
+    };
     if (notaInterna) mensagens.push({ role: 'user', content: notaInterna });
 
     const passos = [...passosIniciais];
     const maxPassos = config.maxPassos;
     let avisoFallback = null;
-    for (let passo = 0; passo < maxPassos; passo++) {
-      // Em tarefas longas, encurta resultados antigos para não estourar o contexto.
-      const { mensagens: paraModelo } = podarResultadosAntigos(mensagens, { maxChars: config.contextoMaxChars });
-      const resposta = await llm.chat({
-        messages: paraModelo,
-        tools: DEFINICOES_FERRAMENTAS,
-        maxTokens: config.llm.maxTokens,
-      });
+    const assinaturas = new Map();
+    let repetidosEvitados = 0;
 
+    // Compacta o contexto em etapas: primeiro encurta resultados/trechos
+    // antigos; depois resume no resumo incremental e tira as mensagens mais
+    // antigas do histórico (mantendo sempre o sistema/memória, a mensagem
+    // atual e os últimos passos).
+    async function reduzirContexto(nivel) {
+      const comp = compactarMensagens(mensagens, { nivel, maxChars: config.contextoMaxChars });
+      let mudou = comp.reduzido;
+      if (comp.reduzido) {
+        mensagens.length = 0;
+        mensagens.push(...comp.mensagens);
+      }
+      if (nivel >= 2 && historico.quantidade > 2) {
+        const disponiveis = historico.quantidade - 2;
+        const remover = nivel === 2 ? Math.max(1, Math.ceil(disponiveis / 2)) : disponiveis;
+        if (remover > 0) {
+          try {
+            await resumirOmitidas(conversaId, historico.resumidaAte + remover);
+          } catch (erro) {
+            logger.warn?.(`[contexto] falha ao resumir antes de compactar: ${erro?.message || erro}`);
+          }
+          mensagens.splice(1, remover);
+          historico.quantidade -= remover;
+          historico.resumidaAte += remover;
+          historico.removidas += remover;
+          mudou = true;
+        }
+      }
+      return mudou;
+    }
+
+    async function chamarProtegido() {
+      const tools = DEFINICOES_FERRAMENTAS;
+      const maxTokens = config.llm.maxTokens;
+      // Controle preventivo: se o pedido passar do orçamento de tokens/min do
+      // provedor, compacta antes de chamar.
+      for (let etapa = 0; etapa < 3; etapa++) {
+        const orcamento = llm.orcamentoAtual ? await llm.orcamentoAtual() : null;
+        if (!orcamento) break;
+        const { mensagens: podadas } = podarResultadosAntigos(mensagens, { maxChars: config.contextoMaxChars });
+        const estimado = estimarTokensMensagens(podadas, tools);
+        if (orcamento.restante <= 0 || estimado <= orcamento.restante) break;
+        const nivel = etapa === 0 ? 2 : 3;
+        const mudou = await reduzirContexto(nivel);
+        logger.log?.(`[contexto] compactado (nível ${nivel}) para caber em ${orcamento.restante} tokens/min`);
+        if (!mudou) break;
+      }
+      let nivelReativo = 0;
+      for (let tentativa = 0; tentativa < 4; tentativa++) {
+        const { mensagens: paraModelo } = podarResultadosAntigos(mensagens, { maxChars: config.contextoMaxChars });
+        try {
+          return await llm.chat({ messages: paraModelo, tools, maxTokens });
+        } catch (erro) {
+          if (erro?.name !== 'LLMError' || !ehErroDeContexto(erro) || tentativa >= 3) throw erro;
+          let mudou = false;
+          while (!mudou && nivelReativo < 3) {
+            nivelReativo += 1;
+            mudou = await reduzirContexto(nivelReativo);
+          }
+          if (!mudou) throw erro;
+          logger.log?.(`[contexto] pedido grande demais; contexto compactado (nível ${nivelReativo}) e nova tentativa`);
+        }
+      }
+      throw new LLMError('Não foi possível reduzir o contexto o suficiente para o provedor.');
+    }
+
+    // Chama o modelo e recupera resposta interrompida (finish_reason=length):
+    // pede a continuação a partir de onde parou, sem duplicar o texto.
+    async function obterRespostaComRecuperacao() {
+      let resposta = await chamarProtegido();
       if (resposta.fallback) avisoFallback = resposta.fallback;
+      if (resposta.truncada && (!resposta.toolCalls || resposta.toolCalls.length === 0)) {
+        let texto = resposta.content || '';
+        for (let cont = 0; cont < 2 && resposta.truncada; cont++) {
+          const continuacao = [
+            ...mensagens,
+            { role: 'assistant', content: texto },
+            {
+              role: 'user',
+              content:
+                '[Continuação automática — não é uma nova mensagem do Danilo] A resposta anterior foi cortada pelo limite do provedor. Continue exatamente de onde parou, sem repetir o que já foi dito e sem recomeçar.',
+            },
+          ];
+          try {
+            const { mensagens: podadas } = podarResultadosAntigos(continuacao, { maxChars: config.contextoMaxChars });
+            const contResposta = await llm.chat({
+              messages: podadas,
+              tools: DEFINICOES_FERRAMENTAS,
+              maxTokens: config.llm.maxTokens,
+            });
+            if (contResposta.fallback) avisoFallback = contResposta.fallback;
+            texto = juntarTextoContinuado(texto, contResposta.content || '');
+            resposta = {
+              ...contResposta,
+              content: texto,
+              toolCalls: contResposta.toolCalls || [],
+              truncada: contResposta.truncada,
+            };
+            if (resposta.toolCalls.length) break;
+          } catch {
+            break;
+          }
+        }
+        if (!resposta.toolCalls?.length) {
+          resposta = { ...resposta, content: texto, toolCalls: [], truncada: false };
+        }
+      }
+      return resposta;
+    }
+
+    for (let passo = 0; passo < maxPassos; passo++) {
+      let resposta;
+      try {
+        resposta = await obterRespostaComRecuperacao();
+      } catch (erro) {
+        if (erro?.name !== 'LLMError' || passos.length === 0) throw erro;
+        // Falhou no meio da tarefa: tenta de novo/reassumir mantendo o que já
+        // foi feito. Se ainda assim não der, salva o progresso real.
+        let recuperada = null;
+        for (let t = 0; t < 2 && !recuperada; t++) {
+          await esperar(400 * (t + 1));
+          try {
+            recuperada = await obterRespostaComRecuperacao();
+          } catch {
+            recuperada = null;
+          }
+        }
+        if (!recuperada) {
+          const resumoParcial = montarResumoDaTarefa({ passos, maxPassos, repetidosEvitados });
+          const texto = `Não consegui continuar a tarefa agora porque os modelos/provedores não responderam. Nada além do que está no resumo abaixo foi executado de verdade.${resumoParcial ? `\n\n${resumoParcial}` : ''}\n\nDiga "continuar" para eu retomar do passo onde parei.`;
+          const mensagem = await salvarResposta(conversaId, texto, resumoParcial);
+          await gerarResumoSeNecessario(conversaId);
+          return { mensagem, acaoPendente: null };
+        }
+        resposta = recuperada;
+      }
+
       if (!resposta.toolCalls || resposta.toolCalls.length === 0) {
-        const resumo = montarResumoDaTarefa({ passos, maxPassos });
-        const textoResposta = resposta.content || '';
+        const resumo = montarResumoDaTarefa({ passos, maxPassos, repetidosEvitados });
+        let textoResposta = resposta.content || '';
+        const falhas = passos.filter((p) => !p.ok && !p.pendente && !p.recusado && !p.repetido);
+        if (falhas.length && pareceSucesso(textoResposta)) {
+          const motivos = falhas
+            .slice(0, 3)
+            .map((p) => `${rotuloFerramenta(p.ferramenta)}: ${p.erro || 'falhou'}`)
+            .join('; ');
+          textoResposta = `Não executei tudo o que foi pedido. ${motivos}.\n\n${textoResposta}`;
+        }
         const conteudo = avisoFallback
           ? `${linhaAvisoFallback(avisoFallback)}${textoResposta ? `\n\n${textoResposta}` : ''}`
           : textoResposta;
@@ -256,6 +478,30 @@ export function criarMotorChat({ config, store, llm, hub, logger = console }) {
           continue;
         }
 
+        // Detecta comandos repetidos no mesmo turno: não executa de novo.
+        if (tc.name === 'executar_comando') {
+          const assinatura = `${tc.name}:${JSON.stringify(args)}`;
+          const contagem = assinaturas.get(assinatura) || 0;
+          assinaturas.set(assinatura, contagem + 1);
+          if (contagem >= 1) {
+            repetidosEvitados++;
+            passos.push({
+              ferramenta: tc.name,
+              args,
+              ok: false,
+              repetido: true,
+              erro: 'comando repetido: já tinha sido executado neste turno',
+            });
+            mensagens.push({
+              role: 'tool',
+              tool_call_id: tc.id,
+              content:
+                'ERRO: comando repetido detectado. Este comando já foi executado com os mesmos argumentos neste turno; não executei de novo. Use o resultado anterior e mude de estratégia.',
+            });
+            continue;
+          }
+        }
+
         const agenteInfo = hub.status().agentes.find((a) => a.online) || null;
         const risco = avaliarRisco(tc.name, args, { workspace: agenteInfo?.workspace || '' });
         if (risco.exigir) {
@@ -279,34 +525,56 @@ export function criarMotorChat({ config, store, llm, hub, logger = console }) {
             risco: risco.risco,
             categoria: risco.categoria,
           });
-          passoPendente = { ferramenta: tc.name, args, ok: false, pendente: true, resumo: args.resumo || '' };
+          passoPendente = {
+            ferramenta: tc.name,
+            args,
+            ok: false,
+            pendente: true,
+            resumo: args.resumo || '',
+            caminhoAbsoluto:
+              tc.name === 'apagar_arquivo' ? caminhoAbsolutoNoPc(agenteInfo?.workspace, args.caminho) : '',
+          };
           break;
         }
 
         try {
-          const resultado = await executarFerramentaSegura(tc.name, args, { conversaId });
-          passos.push({ ferramenta: tc.name, args, ok: true });
-          mensagens.push({ role: 'tool', tool_call_id: tc.id, content: truncar(resultado, LIMITE_RESULTADO) });
+          const exec = await executarFerramentaSegura(tc.name, args, { conversaId });
+          const saida = String(exec?.saida ?? '');
+          passos.push({
+            ferramenta: tc.name,
+            args,
+            ok: true,
+            saida: truncar(saida, 600),
+            origem: exec?.origem || '',
+            confirmado: Boolean(exec?.confirmado),
+            caminhoAbsoluto: exec?.caminhoAbsoluto || '',
+            workspace: exec?.workspace || '',
+          });
+          mensagens.push({ role: 'tool', tool_call_id: tc.id, content: truncar(saida, LIMITE_RESULTADO) });
         } catch (erro) {
           const texto = erro?.name === 'AgenteOfflineError' ? erro.message : erro?.message || 'falha desconhecida';
           passos.push({ ferramenta: tc.name, args, ok: false, erro: texto });
-          mensagens.push({ role: 'tool', tool_call_id: tc.id, content: `ERRO: ${texto}` });
+          mensagens.push({
+            role: 'tool',
+            tool_call_id: tc.id,
+            content: `ERRO: ${texto}\nEsta ação não foi executada. Não afirme que ela foi concluída; explique a falha ao Danilo.`,
+          });
         }
       }
 
       if (acaoPendente) {
         if (passoPendente) passos.push(passoPendente);
-        const base = (resposta.content || '').trim() ||
+        const baseTexto = (resposta.content || '').trim() ||
           'Vou precisar da sua confirmação antes de continuar. Confira a ação abaixo e clique em **Confirmar** ou **Recusar**.';
-        const conteudo = avisoFallback ? `${linhaAvisoFallback(avisoFallback)}\n\n${base}` : base;
-        const resumo = montarResumoDaTarefa({ passos, maxPassos });
+        const conteudo = avisoFallback ? `${linhaAvisoFallback(avisoFallback)}\n\n${baseTexto}` : baseTexto;
+        const resumo = montarResumoDaTarefa({ passos, maxPassos, repetidosEvitados });
         const mensagem = await salvarResposta(conversaId, conteudo, resumo);
         await gerarResumoSeNecessario(conversaId);
         return { mensagem, acaoPendente };
       }
     }
 
-    const resumoLimite = montarResumoDaTarefa({ passos, limiteAtingido: true, maxPassos });
+    const resumoLimite = montarResumoDaTarefa({ passos, limiteAtingido: true, maxPassos, repetidosEvitados });
     const mensagem = await salvarResposta(
       conversaId,
       `Atingi o limite de ${maxPassos} passos desta tarefa sem chegar ao fim. Nada do que apareceu acima foi inventado; se alguma ação foi executada, ela já aconteceu de verdade. Para ir além, aumente CHAT_MAX_STEPS no servidor ou peça para eu continuar de onde parei.`,

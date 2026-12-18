@@ -1,12 +1,15 @@
 import { randomUUID } from 'node:crypto';
-import { infoPublicaLLM, opcoesRuntimeLLM } from './config.js';
+import { ID_INFERWAY_QWEN38, infoPublicaLLM, opcoesRuntimeLLM } from './config.js';
+import { diaDeHoje, estimarTokensMensagens, estimarTokensResposta, formatarHora } from './consumo.js';
+import { analisarLimite, motivoDiagnostico } from './limites.js';
 
 export class LLMError extends Error {
-  constructor(message, { status = 0, detalhe = '' } = {}) {
+  constructor(message, { status = 0, detalhe = '', ...extras } = {}) {
     super(message);
     this.name = 'LLMError';
     this.status = status;
     this.detalhe = detalhe;
+    Object.assign(this, extras);
   }
 }
 
@@ -279,13 +282,46 @@ function motivoSimples(erro) {
   return 'erro no provedor';
 }
 
+// (o bloco de provedores fica no fim do arquivo)
+
 // ------------------------------------------------------------ provedores
+
+function chaveOp(op) {
+  return `${op.id}|${op.provedor}|${op.baseUrl || ''}|${op.modelo || ''}`;
+}
+
+function nomeDiagnostico(op) {
+  if (op.id === ID_INFERWAY_QWEN38) return 'Inferway qwen3.8';
+  if (op.id === 'inferway-conta2') return 'Inferway conta 2';
+  if (op.provedor === 'custom') {
+    if (/qwen4/i.test(String(op.modelo || ''))) return 'Inferway qwen4';
+    return nomeCurtoOpcao(op);
+  }
+  if (op.provedor === 'groq') return 'Groq';
+  if (op.provedor === 'openrouter') return 'OpenRouter';
+  if (op.provedor === 'malibu') return 'Malibu';
+  if (op.provedor === 'nvidia') return 'NVIDIA NIM';
+  if (op.provedor === 'cloudflare') return 'Cloudflare';
+  if (op.provedor === 'orcarouter') return 'OrcaRouter';
+  return nomeCurtoOpcao(op);
+}
+
+function esperar(ms) {
+  return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
+}
+
 export function criarLLM(config, { store = null, logger = null } = {}) {
   const llm = config.llm;
   const info = infoPublicaLLM(config);
   // Preset escolhido no seletor do site (salvo no banco em "ajustes").
   // undefined = ainda não lido do banco; '' = usar o padrão das variáveis.
   let selecionadoId;
+  // Provedores marcados como "sem cota" até o horário de reset.
+  const semCota = new Map();
+  // Uso de tokens no último minuto, por provedor/modelo (decisões de TPM).
+  const usoMinuto = new Map();
+  // Último resultado de cada provedor (para o diagnóstico).
+  const ultimoResultado = new Map();
 
   async function lerSelecionado() {
     if (selecionadoId !== undefined) return selecionadoId;
@@ -350,7 +386,152 @@ export function criarLLM(config, { store = null, logger = null } = {}) {
     log(`[llm] ${marca} falhou${status ? ` HTTP ${status}` : ''} (${motivoSimples(erro)})`);
   }
 
-  async function chamarOpenAICompativel(op, payload, { timeoutMs, maxTentativas = 2 } = {}) {
+  function registrarUso(op, tokensPedido, tokensResposta) {
+    const chave = chaveOp(op);
+    const agora = Date.now();
+    const lista = usoMinuto.get(chave) || [];
+    lista.push({ ts: agora, tokens: Math.max(0, Number(tokensPedido || 0) + Number(tokensResposta || 0)) });
+    while (lista.length && agora - lista[0].ts > 60_000) lista.shift();
+    usoMinuto.set(chave, lista);
+    if (store?.registrarConsumo) {
+      store
+        .registrarConsumo({
+          provedor: op.provedor,
+          modelo: op.modelo || op.nome,
+          tokensPedido,
+          tokensResposta,
+          chamadas: 1,
+          ts: agora,
+        })
+        .catch(() => {});
+    }
+  }
+
+  function tokensNoMinuto(chave) {
+    const agora = Date.now();
+    const lista = (usoMinuto.get(chave) || []).filter((x) => agora - x.ts <= 60_000);
+    usoMinuto.set(chave, lista);
+    return lista.reduce((s, x) => s + Number(x.tokens || 0), 0);
+  }
+
+  async function orcamentoAtual() {
+    const { opcoes } = opcoesRuntimeLLM(config, await lerSelecionado());
+    const op = opcoes[0];
+    if (!op || op.mock) return null;
+    const tpm = op.provedor === 'groq' ? llm.tpmGroq : llm.tpmPadrao;
+    const usado = tokensNoMinuto(chaveOp(op));
+    return {
+      opId: op.id,
+      provedor: op.provedor,
+      modelo: op.modelo || '',
+      tpm,
+      usado,
+      restante: Math.max(0, tpm - usado),
+    };
+  }
+
+  async function resumoConsumo() {
+    const dia = diaDeHoje();
+    let linhas = [];
+    try {
+      if (store?.listarConsumoDia) linhas = await store.listarConsumoDia(dia);
+    } catch {
+      linhas = [];
+    }
+    const porProvedor = linhas.map((l) => {
+      const tokensPedido = Number(l.tokens_pedido || 0);
+      const tokensResposta = Number(l.tokens_resposta || 0);
+      return {
+        provedor: l.provedor,
+        modelo: l.modelo,
+        chamadas: Number(l.chamadas || 0),
+        tokensPedido,
+        tokensResposta,
+        tokensTotal: tokensPedido + tokensResposta,
+      };
+    });
+    const total = porProvedor.reduce(
+      (acc, p) => {
+        acc.chamadas += p.chamadas;
+        acc.tokensPedido += p.tokensPedido;
+        acc.tokensResposta += p.tokensResposta;
+        acc.tokensTotal += p.tokensTotal;
+        return acc;
+      },
+      { chamadas: 0, tokensPedido: 0, tokensResposta: 0, tokensTotal: 0 },
+    );
+    return { dia, total, porProvedor, estimativa: 'caracteres/4' };
+  }
+
+  async function diagnostico() {
+    const { opcoes } = opcoesRuntimeLLM(config, await lerSelecionado());
+    const agora = Date.now();
+    const vistos = new Set();
+    const provedores = [];
+    for (const op of opcoes) {
+      const chave = chaveOp(op);
+      vistos.add(op.provedor + '|' + (op.modelo || ''));
+      const cd = semCota.get(chave);
+      const ult = ultimoResultado.get(chave);
+      let estado = 'disponivel';
+      let motivo = '';
+      if (!op.mock && !op.apiKey) {
+        estado = 'sem_chave';
+        motivo = 'sem chave';
+      } else if (cd && cd.ate > agora) {
+        estado = 'sem_cota';
+        motivo = motivoDiagnostico({ ...(cd.erro || {}), semCotaAte: cd.ate }, { agora });
+      } else if (ult && ult.ok === false) {
+        estado = 'falhou';
+        motivo = ult.motivo || 'falhou agora';
+      } else if (ult && ult.ok) {
+        estado = 'respondeu';
+      }
+      provedores.push({
+        id: op.id,
+        nome: op.nome,
+        provedor: op.provedor,
+        modelo: op.modelo || '',
+        estado,
+        motivo,
+        semCotaAte: cd && cd.ate > agora ? cd.ate : null,
+        ultimoUsoEm: ult?.ts || null,
+        gratuito: op.gratuito !== false,
+      });
+    }
+    // Provedores configuráveis que ficaram sem chave (aparecem como "sem chave").
+    const opcionais = [
+      ['groq-gpt-oss-120b', 'Groq', 'groq', llm.groq?.apiKey],
+      ['openrouter-free', 'OpenRouter', 'openrouter', llm.openrouter?.apiKey],
+      ['inferway-conta2', 'Inferway conta 2', 'custom', llm.inferway2?.apiKey],
+      ['malibu-glm5', 'Malibu', 'malibu', llm.malibu?.apiKey],
+      ['nvidia-glm5', 'NVIDIA NIM', 'nvidia', llm.nvidia?.apiKey],
+      ['cloudflare-glm5', 'Cloudflare Workers AI', 'cloudflare', llm.cloudflare?.apiKey && llm.cloudflare?.baseUrl],
+      ['orcarouter-glm5', 'OrcaRouter', 'orcarouter', llm.orcarouter?.apiKey],
+    ];
+    for (const [id, nome, provedor, chave] of opcionais) {
+      if (chave) continue;
+      if (provedores.some((p) => p.id === id)) continue;
+      provedores.push({
+        id,
+        nome,
+        provedor,
+        modelo: '',
+        estado: 'sem_chave',
+        motivo: 'sem chave',
+        semCotaAte: null,
+        ultimoUsoEm: null,
+        gratuito: true,
+      });
+    }
+    return {
+      provedores,
+      gasto: { tetoUsd: llm.gastoMaxUsd ?? 0, gastoUsd: 0 },
+      consumo: await resumoConsumo(),
+    };
+  }
+
+  async function chamarUmaVez(op, payload, timeoutMs) {
     if (!op.baseUrl || !op.modelo) {
       throw new LLMError(
         'O modelo de IA ainda não está configurado no servidor. Defina LLM_API_KEY (e LLM_MODEL, se necessário) e reinicie.',
@@ -362,78 +543,93 @@ export function criarLLM(config, { store = null, logger = null } = {}) {
     if (op.provedor === 'openrouter') {
       headers['HTTP-Referer'] = op.appUrl || llm.appUrl || 'https://df-agent.local';
       headers['X-Title'] = 'DF Agent';
+    } else if (op.provedor === 'cloudflare') {
+      // Workers AI aceita a chave no Authorization (compatível com OpenAI).
+      headers.Authorization = `Bearer ${op.apiKey}`;
     }
 
-    let ultimoErro = null;
-    for (let tentativa = 0; tentativa < maxTentativas; tentativa++) {
-      const controle = new AbortController();
-      const timer = setTimeout(() => controle.abort(), timeoutMs || op.timeoutMs || llm.timeoutMs);
-      let resposta;
-      try {
-        resposta = await fetch(url, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(payload),
-          signal: controle.signal,
-        });
-      } catch (erro) {
-        clearTimeout(timer);
-        const foiTimeout = erro?.name === 'AbortError';
-        const msg = foiTimeout
-          ? 'O provedor do modelo demorou demais para responder. Tente de novo ou use um modelo mais rápido.'
-          : 'Não consegui falar com o provedor do modelo. Verifique a conexão do servidor com a internet.';
-        ultimoErro = new LLMError(msg);
-        if (!foiTimeout && tentativa + 1 < maxTentativas) {
-          await new Promise((r) => setTimeout(r, 800));
-          continue;
-        }
-        throw ultimoErro;
-      }
-
-      let corpoTexto = '';
-      try {
-        corpoTexto = await resposta.text();
-      } catch {
-        corpoTexto = '';
-      }
-      clearTimeout(timer);
-
-      if (resposta.ok) {
-        let dados;
-        try {
-          dados = JSON.parse(corpoTexto);
-        } catch {
-          throw new LLMError('O provedor do modelo devolveu uma resposta inválida (não é JSON).');
-        }
-        if (!Array.isArray(dados?.choices) || !dados.choices.length) {
-          const detalhe = limparDetalhe(dados?.error?.message || corpoTexto, op.apiKey);
-          throw new LLMError(`O provedor do modelo não devolveu resposta.${detalhe ? ` Detalhe: ${detalhe}` : ''}`);
-        }
-        return normalizarResposta(dados);
-      }
-
-      let detalhe = '';
-      try {
-        const json = JSON.parse(corpoTexto);
-        detalhe = json?.error?.message || json?.message || json?.detail || corpoTexto;
-      } catch {
-        detalhe = corpoTexto;
-      }
-      detalhe = limparDetalhe(detalhe, op.apiKey);
-
-      const transitorio = [429, 500, 502, 503, 504].includes(resposta.status);
-      ultimoErro = new LLMError(mensagemDeErroHttp(resposta.status, detalhe, op.provedorNome), {
-        status: resposta.status,
-        detalhe,
+    const controle = new AbortController();
+    const timer = setTimeout(() => controle.abort(), timeoutMs || op.timeoutMs || llm.timeoutMs);
+    let resposta;
+    try {
+      resposta = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+        signal: controle.signal,
       });
-      if (transitorio && tentativa + 1 < maxTentativas) {
-        const espera = resposta.status === 429 ? 2500 : 1000;
-        await new Promise((r) => setTimeout(r, espera));
-        continue;
-      }
-      throw ultimoErro;
+    } catch (erro) {
+      clearTimeout(timer);
+      const foiTimeout = erro?.name === 'AbortError';
+      const msg = foiTimeout
+        ? 'O provedor do modelo demorou demais para responder. Tente de novo ou use um modelo mais rápido.'
+        : 'Não consegui falar com o provedor do modelo. Verifique a conexão do servidor com a internet.';
+      throw new LLMError(msg);
     }
-    throw ultimoErro || new LLMError('Falha desconhecida ao chamar o modelo.');
+
+    let corpoTexto = '';
+    try {
+      corpoTexto = await resposta.text();
+    } catch {
+      corpoTexto = '';
+    }
+    clearTimeout(timer);
+
+    if (resposta.ok) {
+      let dados;
+      try {
+        dados = JSON.parse(corpoTexto);
+      } catch {
+        throw new LLMError('O provedor do modelo devolveu uma resposta inválida (não é JSON).');
+      }
+      if (!Array.isArray(dados?.choices) || !dados.choices.length) {
+        const detalhe = limparDetalhe(dados?.error?.message || corpoTexto, op.apiKey);
+        throw new LLMError(`O provedor do modelo não devolveu resposta.${detalhe ? ` Detalhe: ${detalhe}` : ''}`, {
+          detalhe,
+          vazia: true,
+        });
+      }
+      const escolha = dados.choices[0];
+      const normal = normalizarResposta(dados);
+      if (!normal.content.trim() && !normal.toolCalls.length) {
+        throw new LLMError('O provedor do modelo devolveu uma resposta vazia.', {
+          detalhe: 'resposta vazia',
+          vazia: true,
+        });
+      }
+      const finishReason = String(escolha?.finish_reason || '');
+      return {
+        ...normal,
+        finishReason,
+        truncada: finishReason === 'length',
+      };
+    }
+
+    let detalhe = '';
+    try {
+      const json = JSON.parse(corpoTexto);
+      detalhe = json?.error?.message || json?.message || json?.detail || corpoTexto;
+    } catch {
+      detalhe = corpoTexto;
+    }
+    detalhe = limparDetalhe(detalhe, op.apiKey);
+
+    const analise = analisarLimite({
+      status: resposta.status,
+      headers: resposta.headers,
+      detalhe,
+      tetoMs: llm.esperaMaxMs,
+      cooldownPadraoMs: llm.semCotaPadraoMs,
+    });
+    const erro = new LLMError(mensagemDeErroHttp(resposta.status, detalhe, op.provedorNome), {
+      status: resposta.status,
+      detalhe,
+      analise,
+    });
+    erro.analise = analise;
+    erro.esperaMs = analise.esperaMs;
+    erro.resetEm = analise.resetEm;
+    throw erro;
   }
 
   async function chat({ messages, tools = [], temperature = 0.4, timeoutMs, maxTokens } = {}) {
@@ -441,11 +637,43 @@ export function criarLLM(config, { store = null, logger = null } = {}) {
     if (opcoes.length === 1 && opcoes[0].mock) {
       return mockChat({ messages, tools });
     }
-          let ultimoErro = null;
-      let primeiroErro = null;
-      let ultimoNome = '';
-      for (let i = 0; i < opcoes.length; i++) {
-      const op = opcoes[i];
+    // Teto de gasto: só provedores gratuitos entram na chamada.
+    const teto = Number(llm.gastoMaxUsd ?? 0);
+    const elegiveis = opcoes.filter((op) => {
+      if (op.gratuito === false) return false;
+      if (Number(op.custoUsd || 0) > teto) return false;
+      return true;
+    });
+    if (!elegiveis.length) {
+      throw new LLMError('Nenhum provedor gratuito está disponível com o teto de gasto US$ 0,00.');
+    }
+
+    const diagnosticos = new Map();
+    let primeiroErro = null;
+    let ultimoErro = null;
+    let ultimoNome = '';
+
+    for (let i = 0; i < elegiveis.length; i++) {
+      const op = elegiveis[i];
+      const chave = chaveOp(op);
+      const ehUltimo = i === elegiveis.length - 1;
+      const agora = Date.now();
+      const cd = semCota.get(chave);
+      if (cd && cd.ate > agora) {
+        const erroSkip = new LLMError(`Sem cota até ${formatarHora(cd.ate)}.`, {
+          status: 429,
+          detalhe: cd.erro?.detalhe || 'limite diário',
+        });
+        erroSkip.semCotaAte = cd.ate;
+        erroSkip.analise = { limiteDiario: true, resetEm: cd.ate, esperaMs: cd.ate - agora };
+        diagnosticos.set(chave, { op, erro: erroSkip });
+        if (!primeiroErro) primeiroErro = erroSkip;
+        ultimoErro = erroSkip;
+        ultimoNome = op.nome;
+        log(`[llm] ${op.provedor}/${op.modelo} pulado: sem cota até ${formatarHora(cd.ate)}`);
+        continue;
+      }
+
       const payload = { model: op.modelo, messages, stream: false };
       if (Number.isFinite(temperature)) payload.temperature = temperature;
       if (tools.length) {
@@ -454,30 +682,124 @@ export function criarLLM(config, { store = null, logger = null } = {}) {
       }
       const limiteTokens = Number.isFinite(maxTokens) ? maxTokens : op.maxTokens ?? llm.maxTokens;
       if (Number.isFinite(limiteTokens)) payload.max_tokens = limiteTokens;
-      const ehUltimo = i === opcoes.length - 1;
-      try {
-        // Nos provedores de reserva, tenta uma vez para trocar rápido; o último
-        // mantém as duas tentativas para erros passageiros (429/5xx).
-        const resposta = await chamarOpenAICompativel(op, payload, { timeoutMs, maxTentativas: ehUltimo ? 2 : 1 });
+
+      let respostaOp = null;
+      let erroOp = null;
+      let tentativas = 0;
+      let esperouCurto = false;
+      const maxTentativas = ehUltimo ? 2 : 1;
+
+      while (true) {
+        const tokensPedido = estimarTokensMensagens(payload.messages, payload.tools || []);
+        try {
+          const resposta = await chamarUmaVez(op, payload, timeoutMs);
+          tentativas++;
+          registrarUso(op, tokensPedido, estimarTokensResposta(resposta));
+          ultimoResultado.set(chave, { ok: true, ts: Date.now(), motivo: '' });
+          respostaOp = resposta;
+          erroOp = null;
+          break;
+        } catch (erro) {
+          tentativas++;
+          if (erro?.name !== 'LLMError') throw erro;
+          registrarUso(op, tokensPedido, 0);
+          erroOp = erro;
+          const motivo = motivoDiagnostico(erro, { agora: Date.now() });
+          ultimoResultado.set(chave, { ok: false, ts: Date.now(), motivo });
+          logFalha(op, erro);
+
+          const analise = erro.analise || {};
+          const limiteLongo =
+            (erro.status === 429 || erro.status === 503) &&
+            (analise.limiteDiario || analise.resetEm || (analise.esperaMs || 0) > llm.esperaMaxMs);
+          if (limiteLongo) {
+            const ate =
+              analise.resetEm ||
+              Date.now() + ((analise.esperaMs || 0) > llm.esperaMaxMs ? analise.esperaMs : llm.semCotaPadraoMs);
+            semCota.set(chave, { ate, erro });
+            erro.semCotaAte = ate;
+          }
+
+          // Erro do pedido (400/413, mensagem grande) ou recusa do modelo não
+          // trocam de provedor: mostra o erro original.
+          if (!deveTentarProximo(erro)) {
+            diagnosticos.set(chave, { op, erro });
+            if (!primeiroErro) primeiroErro = erro;
+            ultimoErro = erro;
+            throw erro;
+          }
+
+          // Espera curta informada pelo provedor (Retry-After / "try again in 2s"):
+          // espera e tenta de novo o mesmo provedor uma vez antes de trocar.
+          if (
+            !esperouCurto &&
+            !erro.vazia &&
+            (erro.status === 429 || erro.status === 503) &&
+            !analise.limiteDiario &&
+            analise.esperaMs > 0 &&
+            analise.esperaMs <= llm.esperaMaxMs
+          ) {
+            esperouCurto = true;
+            log(`[llm] ${op.provedor}/${op.modelo} pediu espera curta; aguardando antes de tentar de novo`);
+            await esperar(analise.esperaMs);
+            continue;
+          }
+
+          // Resposta vazia: tenta de novo o mesmo provedor uma vez.
+          if (erro.vazia && tentativas < 2) {
+            await esperar(250);
+            continue;
+          }
+
+          // Falha passageira de rede: tenta de novo uma vez.
+          if (
+            erro.status === 0 &&
+            !erro.vazia &&
+            !/demorou demais/i.test(String(erro.message || '')) &&
+            tentativas < maxTentativas + 1
+          ) {
+            await esperar(800);
+            continue;
+          }
+
+          // Último provedor: mantém as duas tentativas para 429/5xx passageiros
+          // quando o provedor não informou um reset longo.
+          const transitorio = [429, 500, 502, 503, 504].includes(erro.status);
+          if (
+            ehUltimo &&
+            transitorio &&
+            tentativas < maxTentativas &&
+            !analise.resetInformado &&
+            !((analise.esperaMs || 0) > llm.esperaMaxMs)
+          ) {
+            await esperar(erro.status === 429 ? 2500 : 1000);
+            continue;
+          }
+          break;
+        }
+      }
+
+      if (respostaOp) {
+        diagnosticos.set(chave, { op, erro: null });
         const usado = {
-          ...resposta,
+          ...respostaOp,
           presetId: op.id,
           provedor: op.provedor,
           provedorNome: op.provedorNome,
           modelo: op.modelo,
         };
         if (i === 0) return usado;
-        const deCurto = nomeCurtoOpcao(opcoes[0]);
+        const deCurto = nomeCurtoOpcao(elegiveis[0]);
         const paraCurto = nomeCurtoOpcao(op);
-        const causa = primeiroErro || ultimoErro;
-        log(`[llm] fallback: ${opcoes[0].provedor}/${opcoes[0].modelo || opcoes[0].nome} falhou; resposta de ${op.provedor}/${op.modelo || op.nome} (passo ${i + 1} de ${opcoes.length})`);
+        const causa = primeiroErro || erroOp || ultimoErro;
+        log(`[llm] fallback: ${elegiveis[0].provedor}/${elegiveis[0].modelo || elegiveis[0].nome} falhou; resposta de ${op.provedor}/${op.modelo || op.nome} (passo ${i + 1} de ${elegiveis.length})`);
         return {
           ...usado,
           fallback: {
-            deId: opcoes[0].id,
-            de: opcoes[0].nome,
-            deProvedor: opcoes[0].provedor,
-            deModelo: opcoes[0].modelo || '',
+            deId: elegiveis[0].id,
+            de: elegiveis[0].nome,
+            deProvedor: elegiveis[0].provedor,
+            deModelo: elegiveis[0].modelo || '',
             deCurto,
             paraId: op.id,
             para: op.nome,
@@ -488,29 +810,35 @@ export function criarLLM(config, { store = null, logger = null } = {}) {
             avisoCurto: `${motivoCurto(causa, deCurto)}. Resposta veio ${artigoDo(paraCurto)} ${paraCurto}.`,
           },
         };
-      } catch (erro) {
-        if (erro?.name !== 'LLMError') throw erro;
-        if (!primeiroErro) primeiroErro = erro;
-        ultimoErro = erro;
-        ultimoNome = op.nome;
-        logFalha(op, erro);
-        // Erro do pedido (400/413, mensagem grande) ou recusa do modelo:
-        // não faz fallback; mostra o erro original.
-        if (!deveTentarProximo(erro)) throw erro;
-        if (ehUltimo) {
-          // Se só existem opções da mesma Inferway (ex.: qwen4 e qwen3.8), não
-          // há reserva externa: mostra o erro original do provedor.
-          const soInferway = opcoes.every((o) => o.provedor === 'custom' && o.baseUrl === opcoes[0].baseUrl);
-          if (opcoes.length === 1 || soInferway) throw erro;
-          const nomes = opcoes.map((o) => o.nome).join(', ');
-          throw new LLMError(`Nenhum dos modelos disponíveis respondeu agora (${nomes}). Último erro (${ultimoNome}): ${erro.message}`, {
-            status: erro.status,
-            detalhe: erro.detalhe,
-          });
-        }
       }
+
+      diagnosticos.set(chave, { op, erro: erroOp });
+      if (!primeiroErro) primeiroErro = erroOp;
+      ultimoErro = erroOp;
+      ultimoNome = op.nome;
     }
-    throw ultimoErro || new LLMError('Falha desconhecida ao chamar o modelo.');
+
+    // Nenhum respondeu: lista o motivo curto de cada provedor, sem chave.
+    const agora = Date.now();
+    const itens = elegiveis.map((op) => {
+      const d = diagnosticos.get(chaveOp(op));
+      const motivo = d?.erro ? motivoDiagnostico(d.erro, { agora }) : 'não respondeu';
+      return `${nomeDiagnostico(op)}: ${motivo}`;
+    });
+    const textoDiag = `Diagnóstico: ${itens.join('; ')}.`;
+    const baseErro = ultimoErro || primeiroErro || new LLMError('Falha desconhecida ao chamar o modelo.');
+    const soInferway = elegiveis.every((o) => o.provedor === 'custom' && o.baseUrl === elegiveis[0].baseUrl);
+    if (elegiveis.length === 1 || soInferway) {
+      throw new LLMError(`${baseErro.message}\n\n${textoDiag}`, {
+        status: baseErro.status,
+        detalhe: baseErro.detalhe,
+      });
+    }
+    const nomes = elegiveis.map((o) => o.nome).join(', ');
+    throw new LLMError(`Nenhum dos modelos disponíveis respondeu agora (${nomes}). Último erro (${ultimoNome}): ${baseErro.message}\n\n${textoDiag}`, {
+      status: baseErro.status,
+      detalhe: baseErro.detalhe,
+    });
   }
 
   return {
@@ -519,5 +847,8 @@ export function criarLLM(config, { store = null, logger = null } = {}) {
     infoAtual,
     definirModelo,
     lerSelecionado,
+    orcamentoAtual,
+    resumoConsumo,
+    diagnostico,
   };
 }

@@ -96,3 +96,64 @@ export function podarResultadosAntigos(
 
   return { mensagens: saida, cortadas };
 }
+
+/**
+ * Corta o texto no limite, sem partir palavra no meio (prefere o último espaço
+ * antes do limite). Usado na compactação de contexto.
+ */
+export function truncarEmPalavra(texto, max, sufixo = SUFIXO_CORTE) {
+  const t = String(texto ?? '');
+  const limite = Math.max(0, Math.floor(Number(max) || 0));
+  if (t.length <= limite) return t;
+  const tamSufixo = String(sufixo || '').length;
+  const espacoParaTexto = Math.max(0, limite - tamSufixo);
+  if (espacoParaTexto <= 0) return t.slice(0, limite);
+  const trecho = t.slice(0, espacoParaTexto);
+  const ultimoEspaco = Math.max(trecho.lastIndexOf(' '), trecho.lastIndexOf('\n'), trecho.lastIndexOf('\t'));
+  const base = ultimoEspaco > Math.floor(espacoParaTexto * 0.5) ? trecho.slice(0, ultimoEspaco) : trecho;
+  return `${base.trimEnd()}${sufixo}`;
+}
+
+/**
+ * Compactação em etapas para caber no contexto/TPM: encurta resultados antigos
+ * de ferramentas e mensagens antigas grandes, sem cortar palavra no meio.
+ * Nunca mexe no prompt de sistema (memória) nem nas duas últimas mensagens.
+ * Devolve { mensagens, reduzido, cortadas }.
+ */
+export function compactarMensagens(mensagens, { nivel = 1, maxChars = 24_000 } = {}) {
+  const lista = Array.isArray(mensagens) ? mensagens.map((m) => ({ ...m })) : [];
+  if (lista.length <= 1) return { mensagens: lista, reduzido: false, cortadas: 0 };
+  const antes = JSON.stringify(lista);
+  let cortadas = 0;
+  const limitesResultado = nivel <= 1 ? [1500, 700] : nivel === 2 ? [600, 200] : [150, 60];
+  const limiteMensagemAntiga = nivel <= 1 ? 1600 : nivel === 2 ? 700 : 280;
+  const resultado = podarResultadosAntigos(lista, {
+    maxChars: Math.max(1, Math.floor(Number(maxChars) || 1)),
+    manterRecentes: 2,
+    maxCharsPorResultado: limitesResultado[0],
+  });
+  cortadas += resultado.cortadas;
+  const saida = resultado.mensagens;
+  // Protege a última mensagem do usuário (pedido atual) de qualquer corte.
+  let ultimoUsuario = -1;
+  for (let i = saida.length - 1; i >= 0; i--) {
+    if (saida[i]?.role === 'user') {
+      ultimoUsuario = i;
+      break;
+    }
+  }
+  // Encurta mensagens antigas (não sistema, não as duas últimas), em palavra inteira.
+  for (let i = 1; i < saida.length - 2; i++) {
+    const m = saida[i];
+    if (!m || m.role === 'system' || i === ultimoUsuario) continue;
+    const conteudo = String(m.content ?? '');
+    const limite = m.role === 'tool' ? limitesResultado[limitesResultado.length - 1] : limiteMensagemAntiga;
+    if (conteudo.length > limite) {
+      const sufixo = m.role === 'tool' ? '\n[resultado antigo resumido para caber no contexto]' : '\n[trecho antigo resumido para caber no contexto]';
+      saida[i] = { ...m, content: truncarEmPalavra(conteudo, limite, sufixo) };
+      cortadas++;
+    }
+  }
+  const reduzido = JSON.stringify(saida) !== antes;
+  return { mensagens: saida, reduzido, cortadas };
+}

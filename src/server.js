@@ -452,6 +452,14 @@ export async function criarServidor(config, { logger = console } = {}) {
       return responderJson(res, 200, await estadoSessao());
     }
 
+    if (metodo === 'GET' && rota === '/api/consumo') {
+      return responderJson(res, 200, { ok: true, ...(await llm.resumoConsumo()) });
+    }
+
+    if (metodo === 'GET' && rota === '/api/diagnostico') {
+      return responderJson(res, 200, { ok: true, ...(await llm.diagnostico()) });
+    }
+
     if (metodo === 'POST' && rota === '/api/agente/cancelar') {
       const corpo = await lerCorpoJson(req, 20_000);
       const cancelados = hub.cancelarComandos({ id: corpo.id, agentId: corpo.agentId });
