@@ -137,7 +137,7 @@ func executarComando(ctx context.Context, e *Executor, cmd Comando) (resultado R
 	}()
 	saida, err := e.executarFerramenta(ctx, cmd.Ferramenta, cmd.Argumentos)
 	if err != nil {
-		return Resultado{OK: false, Erro: err.Error()}
+		return Resultado{OK: false, Saida: saida, Erro: err.Error()}
 	}
 	return Resultado{OK: true, Saida: saida}
 }
@@ -384,7 +384,12 @@ func (e *Executor) escreverArquivo(args map[string]json.RawMessage) (string, err
 	if err := os.WriteFile(alvo, []byte(conteudo), 0o644); err != nil {
 		return "", fmt.Errorf("não consegui escrever %q: %w", caminho, err)
 	}
-	return fmt.Sprintf("Arquivo salvo: %s (%d bytes).", caminho, len(conteudo)), nil
+	// Confere de verdade que o arquivo existe no caminho certo depois de salvar.
+	info, err := os.Stat(alvo)
+	if err != nil || info.IsDir() || info.Size() != int64(len(conteudo)) {
+		return "", fmt.Errorf("o arquivo %q não foi confirmado em %s depois de salvar", caminho, alvo)
+	}
+	return fmt.Sprintf("Arquivo salvo e confirmado: %s (%d bytes) em %s.", caminho, len(conteudo), alvo), nil
 }
 
 // salvarAnexo grava um anexo recebido do chat (PDF, imagem, vídeo ou texto)
@@ -495,10 +500,11 @@ func (e *Executor) executarComandoPC(ctx context.Context, args map[string]json.R
 	}
 	if codigo != 0 {
 		aviso := fmt.Sprintf("[comando terminou com código de saída %d]", codigo)
+		corpo := truncar(saida, e.limiteSaida+200)
 		if strings.TrimSpace(saida) == "" {
-			return aviso, nil
+			return aviso, fmt.Errorf("comando terminou com código de saída %d", codigo)
 		}
-		return strings.TrimRight(saida, "\r\n") + "\n" + aviso, nil
+		return strings.TrimRight(corpo, "\r\n") + "\n" + aviso, fmt.Errorf("comando terminou com código de saída %d", codigo)
 	}
 	if strings.TrimSpace(saida) == "" {
 		return "(comando concluído sem saída)", nil

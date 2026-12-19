@@ -95,7 +95,7 @@ while ($Token.Trim().Length -lt 16) {
 $Token = $Token.Trim()
 
 # ------------------------------------------------------ pasta de trabalho
-$PastaPadrao = Join-Path $env:USERPROFILE "DFAgentWorkspace"
+$PastaPadrao = "C:\empre\DFAgentWorkspace"
 if ([string]::IsNullOrWhiteSpace($PastaTrabalho)) {
     $PastaTrabalho = $PastaPadrao
 }

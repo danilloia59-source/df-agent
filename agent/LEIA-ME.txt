@@ -29,7 +29,7 @@ COMO INSTALAR
   3. Informe o endereco do servidor.
   4. Cole o token do agente e tecle Enter (o texto nao aparece na tela).
   5. Aceite a pasta de trabalho padrao (Enter) ou digite outra.
-     A pasta padrao e C:\Users\SEU_USUARIO\DFAgentWorkspace.
+     A pasta padrao e C:\empre\DFAgentWorkspace.
      Tudo que o agente cria, le, edita ou apaga fica dentro dela.
   6. Espere a mensagem "DF Agent instalado e iniciado".
 

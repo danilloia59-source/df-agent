@@ -42,13 +42,12 @@ test('catálogo traz o preset Qwen 3.8 27B Uncensored como API compatível com O
   assert.match(qwen.descricao, /abliterated/i);
   assert.match(qwen.descricao, /recusas são reduzidas, não eliminadas/i);
 
-  for (const id of ['openrouter-free', 'groq-gpt-oss-120b', 'gemini-3.8-flash']) {
-    assert.ok(PRESETS_MODELO.some((p) => p.id === id), `preset ausente: ${id}`);
-  }
+  assert.ok(PRESETS_MODELO.some((p) => p.id === 'gemini-3.8-flash'), 'preset gemini deveria existir');
+  assert.ok(!PRESETS_MODELO.some((p) => /openrouter|groq/i.test(p.id)), 'Groq e OpenRouter saíram do catálogo');
 });
 
-test('Qwen fica indisponível em OpenRouter Free, Groq e Gemini e disponível em API compatível configurada', () => {
-  for (const provedor of ['openrouter', 'groq', 'gemini']) {
+test('Qwen fica indisponível em Gemini e disponível em API compatível configurada', () => {
+  for (const provedor of ['openrouter', 'gemini']) {
     const cfg = carregarConfig({ ...base, LLM_PROVIDER: provedor, LLM_API_KEY: 'x' });
     const info = infoPublicaLLM(cfg);
     const qwen = info.presets.find((p) => p.id === PRESET_QWEN);
@@ -101,10 +100,10 @@ test('Qwen fica indisponível em OpenRouter Free, Groq e Gemini e disponível em
   assert.throws(() => carregarConfig({ ...base, LLM_PRESET: 'nao-existe' }), /LLM_PRESET/);
 
   // Presets embutidos definem provedor e modelo quando LLM_PROVIDER não é informado.
-  const groq = carregarConfig({ ...base, LLM_PRESET: 'groq-gpt-oss-120b', LLM_API_KEY: 'x' });
-  assert.equal(groq.llm.provedor, 'groq');
-  assert.equal(groq.llm.modelo, 'openai/gpt-oss-120b');
-  assert.equal(infoPublicaLLM(groq).presetAtivo.id, 'groq-gpt-oss-120b');
+  const gemini = carregarConfig({ ...base, LLM_PRESET: 'gemini-3.8-flash', LLM_API_KEY: 'x' });
+  assert.equal(gemini.llm.provedor, 'gemini');
+  assert.equal(gemini.llm.modelo, 'gemini-3.8-flash');
+  assert.equal(infoPublicaLLM(gemini).presetAtivo.id, 'gemini-3.8-flash');
 });
 
 test('Qwen configurado por API compatível conversa pelo servidor e aparece na sessão', async () => {
@@ -150,7 +149,7 @@ test('sessão de provedor gratuito informa no seletor que o Qwen não está disp
     assert.equal(qwen.disponivel, false);
     assert.equal(qwen.motivo, 'modelo não disponível no provedor configurado');
     assert.equal(qwen.ativo, false);
-    assert.equal(r.dados.llm.presetAtivo.id, 'openrouter-free');
+    assert.equal(r.dados.llm.presetAtivo.id, 'personalizado');
 
     r = await cliente.get('/api/estado');
     assert.equal(r.status, 200);

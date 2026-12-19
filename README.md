@@ -30,7 +30,7 @@ Feitas no preview local com `LLM_PROVIDER=mock` e o agente real em Linux; os det
  │  Servidor DF Agent na nuvem (Node.js, Docker)             │
  │  • interface web (chat + memória)                         │
  │  • login por senha                                        │
- │  • cérebro: OpenRouter Free / Groq / Gemini / compatível  │
+ │  • cérebro: Inferway Qwen / Malibu GLM / Gemini / outros  │
  │  • memória persistente (SQLite local ou Turso)            │
  │  • busca web, GitHub e classificação de risco             │
  └───────────────────────────┬───────────────────────────────┘
@@ -51,7 +51,7 @@ O cérebro fica na nuvem. O PC não roda modelo de IA e não precisa de Ollama, 
 
 - **Chat web** responsivo (desktop e celular), com histórico, criação, troca e exclusão de conversas.
 - **Login por senha** (`APP_PASSWORD`), sessão em cookie `HttpOnly` + `SameSite=Lax`, bloqueio após 8 tentativas erradas, proteção contra CSRF e limite de tamanho de requisição.
-- **Camada de modelo configurável**: OpenRouter (padrão), Groq, Google Gemini, qualquer provedor compatível com OpenAI e um modo `mock` de demonstração. Nada de modelo local.
+- **Camada de modelo configurável**: Qwen sem filtro da Inferway (padrão), Malibu, Google Gemini, qualquer provedor compatível com OpenAI e um modo `mock` de demonstração. Nada de modelo local.
 - **Memória persistente**: fatos, preferências, decisões e resumos automáticos de conversas antigas. O Danilo vê, adiciona e apaga memórias na tela **Memória**.
 - **Ferramentas**: executar comando no terminal do PC, ler/listar/escrever/apagar arquivos, instalar pacotes, pesquisar na web e consultar GitHub.
 - **Confirmação no chat** para ações destrutivas: apagar arquivos, mexer em configuração do sistema, instalar software e comandos classificados como perigosos. O resto executa sozinho.
@@ -83,9 +83,11 @@ No `.env`, o mínimo é:
 ```env
 APP_PASSWORD=uma-senha-forte-sua
 AGENT_TOKEN=um-token-aleatorio-grande
-LLM_PROVIDER=openrouter
-LLM_API_KEY=sua-chave-do-openrouter
-LLM_MODEL=openrouter/free
+LLM_PROVIDER=custom
+LLM_BASE_URL=https://api.inferway.ai/v1
+LLM_API_KEY=sua-chave-da-inferway
+LLM_MODEL=qwen/qwen4-35b-a3b-uncensored
+MALIBU_API_KEY=sua-chave-do-malibu
 ```
 
 Para testar a interface sem nenhuma chave de modelo, use `LLM_PROVIDER=mock`. O modo demonstração responde com textos fixos e aceita alguns comandos simples ("lembre que...", "liste os arquivos", "crie o arquivo teste.txt com olá mundo", "apague o arquivo teste.txt"). A interface mostra uma faixa dizendo que é modo demonstração; não é uma IA real.
@@ -109,18 +111,19 @@ Ele sobe o servidor com modelo falso, inicia o `DFAgent` real, cria/lê/lista ar
 
 ## 2. Configurar o modelo (cérebro)
 
-O padrão é **OpenRouter Free**, com o modelo **`openrouter/free`**. É um roteador gratuito do OpenRouter que escolhe um modelo gratuito com suporte a ferramentas. Não precisa de cartão.
+O padrão é o modelo configurado nas variáveis do servidor. No Render do Danilo, é o **Qwen sem filtro da Inferway** (`qwen/qwen4-35b-a3b-uncensored`) em `LLM_PROVIDER=custom`, `LLM_BASE_URL`, `LLM_MODEL` e `LLM_API_KEY`, com o **Malibu** (`glm-5.3-flash-uncensored`) como primeira reserva gratuita.
 
-1. Crie uma conta em <https://openrouter.ai> e gere uma chave em <https://openrouter.ai/keys>.
-2. No `.env` local ou nas variáveis do servidor, defina:
+1. No `.env` local ou nas variáveis do servidor, defina o provedor compatível com OpenAI (base URL, modelo e chave):
    ```env
-   LLM_PROVIDER=openrouter
-   LLM_API_KEY=sk-or-v1-...
-   LLM_MODEL=openrouter/free
+   LLM_PROVIDER=custom
+   LLM_BASE_URL=https://api.inferway.ai/v1
+   LLM_MODEL=qwen/qwen4-35b-a3b-uncensored
+   LLM_API_KEY=sua-chave-da-inferway
+   MALIBU_API_KEY=sua-chave-do-malibu
    ```
-3. Reinicie o servidor. No topo do chat deve aparecer `OpenRouter · openrouter/free` e o chat fica liberado.
+2. Reinicie o servidor. No topo do chat deve aparecer o provedor e o modelo em uso, e o chat fica liberado.
 
-Modelos e limites gratuitos mudam com frequência. Se `openrouter/free` falhar ou limitar, veja os modelos com preço zero em <https://openrouter.ai/models?max_price=0>, escolha um com suporte a ferramentas e coloque o ID em `LLM_MODEL`. O OpenRouter pode exigir que você ative a opção de usar modelos gratuitos nas configurações da conta.
+O DF Agent **não usa mais Groq nem OpenRouter** na cadeia de reservas. As variáveis antigas `GROQ_API_KEY`, `OPENROUTER_API_KEY` e afins são ignoradas e podem ser apagadas do Render.
 
 ### Outros provedores
 
@@ -128,14 +131,12 @@ Todos usam a mesma camada compatível com OpenAI (Chat Completions com ferrament
 
 | Provedor | `LLM_PROVIDER` | `LLM_MODEL` de exemplo | Onde obter a chave |
 | --- | --- | --- | --- |
-| OpenRouter Free (padrão) | `openrouter` | `openrouter/free` | <https://openrouter.ai/keys> |
-| Groq | `groq` | `openai/gpt-oss-120b` | <https://console.groq.com/keys> |
 | Google Gemini | `gemini` | `gemini-3.8-flash` | <https://aistudio.google.com/apikey> |
 | Outro compatível com OpenAI | `custom` | defina você | defina `LLM_BASE_URL`, `LLM_MODEL` e `LLM_API_KEY` |
 | Qwen 3.8 27B Uncensored (por API) | `custom` | ID no provedor escolhido | provedor que hospeda o modelo (veja abaixo) |
 | Demonstração sem IA | `mock` | `df-agent-demo` | não precisa |
 
-As URLs bases já vêm configuradas: OpenRouter `https://openrouter.ai/api/v1`, Groq `https://api.groq.com/openai/v1`, Gemini `https://generativelanguage.googleapis.com/v1beta/openai`. Nomes de modelos mudam; se um deles não existir mais, escolha outro com suporte a ferramentas no painel do provedor.
+As URLs bases já vêm configuradas: Gemini `https://generativelanguage.googleapis.com/v1beta/openai` e Malibu `https://api.malibu.tech/v1`. Nomes de modelos mudam; se um deles não existir mais, escolha outro com suporte a ferramentas no painel do provedor.
 
 O modelo precisa saber usar *tool calling*. Sem isso, o chat ainda conversa, mas não executa ferramentas.
 
@@ -145,22 +146,19 @@ O botão do modelo no topo do chat (por exemplo, `OpenAI compatível · qwen/qwe
 
 - **Em uso:** é o preset ativo no momento.
 - **Disponível:** pode ser escolhido com o que já está configurado no servidor.
-- **Indisponível:** mostra o motivo (por exemplo, `falta a chave GROQ_API_KEY no servidor`) e não aceita o clique.
+- **Indisponível:** mostra o motivo (por exemplo, `modelo não disponível no provedor configurado`) e não aceita o clique.
 
-O **padrão é o modelo configurado nas variáveis do servidor** (no Render de hoje, o Qwen sem filtro da Inferway em `LLM_PROVIDER=custom`, `LLM_BASE_URL`, `LLM_MODEL` e `LLM_API_KEY`). O seletor mostra ainda:
-
-- **Groq GPT-OSS 120B:** fica disponível se existir `GROQ_API_KEY` no servidor (ou se `LLM_PROVIDER=groq` com `LLM_API_KEY`). Modelo padrão `openai/gpt-oss-120b` (`GROQ_MODEL` muda).
-- **OpenRouter Free:** fica disponível se existir `OPENROUTER_API_KEY` no servidor (ou se `LLM_PROVIDER=openrouter` com `LLM_API_KEY`). Usa o modelo gratuito `openrouter/free` (`OPENROUTER_MODEL` muda).
+O **padrão é o modelo configurado nas variáveis do servidor** (no Render de hoje, o Qwen sem filtro da Inferway em `LLM_PROVIDER=custom`, `LLM_BASE_URL`, `LLM_MODEL` e `LLM_API_KEY`). O seletor mostra o preset do Qwen sem filtro e os demais presets compatíveis configurados no servidor (como o Gemini). Groq e OpenRouter não fazem mais parte do seletor nem da cadeia.
 
 Ao clicar num modelo disponível, o site chama `POST /api/modelo`; a escolha vale para as próximas mensagens, fica salva no banco (tabela `ajustes`, chave `modelo_preset`) e sobrevive a recarregar a página ou entrar de novo. Nenhuma chave aparece no painel, na sessão ou nas mensagens. Para voltar ao padrão, basta escolher de novo o preset do modelo sem filtro (ou chamar `POST /api/modelo` com o ID dele).
 
-**Se o modelo escolhido falhar** (limite/cota, HTTP 429 ou mensagem de cota, timeout, sem conexão, erro 5xx, ou chave/créditos/modelo recusados pelo provedor), o servidor tenta o próximo provedor disponível na ordem: escolhido (ou padrão sem filtro) → `inferway/qwen3.8-27b-uncensored` (mesma `LLM_BASE_URL` e `LLM_API_KEY` da Inferway, cota própria de 600 mil tokens/dia) → padrão sem filtro (se não foi o primeiro) → Groq (`openai/gpt-oss-120b`, se `GROQ_API_KEY`) → OpenRouter Free (`openrouter/free`, se `OPENROUTER_API_KEY`), pulando os que não têm chave e sem repetir o mesmo modelo (se o escolhido já é o `inferway/qwen3.8-27b-uncensored`, ele não entra de novo). Com o Render de hoje (Inferway `qwen/qwen4-35b-a3b-uncensored` como padrão), se o qwen4 bater no limite de 2 milhões de tokens/dia, a resposta vem do qwen3.8 da Inferway; se o qwen3.8 também falhar e existir `GROQ_API_KEY`, vem da Groq; se a Groq também falhar e existir `OPENROUTER_API_KEY`, vem do OpenRouter Free. A resposta continua no mesmo chat com um aviso no topo, em linguagem simples, por exemplo: "o modelo escolhido (Qwen 3.8 27B Uncensored) falhou agora (limite de uso atingido). Usei o Inferway Qwen 3.8 27B Uncensored para continuar sem perder a conversa. Limite da Inferway atingido. Resposta veio da Inferway (qwen3.8-27b-uncensored)." ou, quando a Groq responde: "... Usei o Groq GPT-OSS 120B ... Resposta veio da Groq." Cada passo do fallback e o provedor/modelo usado aparecem no log (`[llm] ... falhou ...` e `[llm] fallback: ...`), sempre sem chaves. **Não há fallback** para erro 400/413 de tamanho de mensagem (o pedido é que está grande demais) nem para recusa do modelo (política de conteúdo/filtro): nesses casos aparece o erro original. Sem nenhuma chave de reserva, aparece o erro original do provedor. Se todos falharem, o chat recebe um erro claro (HTTP 502) e a mensagem do Danilo continua guardada para tentar de novo. O fallback não altera a escolha salva no seletor; a próxima mensagem tenta o modelo escolhido outra vez. Chaves nunca aparecem em log, resposta ou banco.
+**Se o modelo escolhido falhar** (limite/cota, HTTP 429 ou mensagem de cota, timeout, sem conexão, erro 5xx, ou chave/créditos/modelo recusados pelo provedor), o servidor tenta o próximo provedor disponível na ordem: escolhido (ou padrão sem filtro) → `inferway/qwen3.8-27b-uncensored` (mesma `LLM_BASE_URL` e `LLM_API_KEY` da Inferway, cota própria de 600 mil tokens/dia) → **Malibu** (`glm-5.3-flash-uncensored`, se `MALIBU_API_KEY`) → **Inferway conta 2** (`LLM_API_KEY_2`; `LLM_MODEL_2` é opcional) → extras opcionais (NVIDIA NIM, Cloudflare Workers AI e OrcaRouter, só com chave), pulando os que não têm chave e sem repetir o mesmo modelo (se o escolhido já é o `inferway/qwen3.8-27b-uncensored`, ele não entra de novo). Com o Render de hoje (Inferway `qwen/qwen4-35b-a3b-uncensored` como padrão), se o qwen4 bater no limite de 2 milhões de tokens/dia, a resposta vem do qwen3.8 da Inferway; se o qwen3.8 também falhar e existir `MALIBU_API_KEY`, vem da Malibu; depois dela entram a conta 2 da Inferway e as extras, se tiverem chave. A resposta continua no mesmo chat com um aviso no topo, em linguagem simples, por exemplo: "o modelo escolhido (Qwen 3.8 27B Uncensored) falhou agora (limite de uso atingido). Usei o Inferway Qwen 3.8 27B Uncensored para continuar sem perder a conversa. Limite da Inferway atingido. Resposta veio da Inferway (qwen3.8-27b-uncensored)." ou, quando a Malibu responde: "... Usei o Malibu GLM-5.3-Flash ... Resposta veio da Malibu." Cada passo do fallback e o provedor/modelo usado aparecem no log (`[llm] ... falhou ...` e `[llm] fallback: ...`), sempre sem chaves. **Não há fallback** para erro 400/413 de tamanho de mensagem (o pedido é que está grande demais) nem para recusa do modelo (política de conteúdo/filtro): nesses casos aparece o erro original. Sem nenhuma chave de reserva, aparece o erro original do provedor. Se todos falharem, o chat recebe um erro claro (HTTP 502) e a mensagem do Danilo continua guardada para tentar de novo. O fallback não altera a escolha salva no seletor; a próxima mensagem tenta o modelo escolhido outra vez. Chaves nunca aparecem em log, resposta ou banco.
 
-Depois do OpenRouter, a cadeia ainda usa, se existirem as chaves (todas gratuitas, teto de gasto US$ 0,00): **Inferway conta 2** (`LLM_API_KEY_2`; `LLM_MODEL_2` é opcional e usa o `LLM_MODEL` atual), **Malibu** (`MALIBU_API_KEY`, base `https://api.malibu.tech/v1`, modelo `glm-5.3-flash-uncensored`) e as reservas extras opcionais do GLM-5.3-Flash: **NVIDIA NIM** (`NVIDIA_API_KEY`), **Cloudflare Workers AI** (`CLOUDFLARE_API_KEY` e `CLOUDFLARE_ACCOUNT_ID`, modelo `@cf/zai-org/glm-5.3-flash`) e **OrcaRouter** (`ORCAROUTER_API_KEY`, modelo `z-ai/glm-5.3-flash-free`). Sem a chave, cada uma é pulada sem erro.
+A ordem completa da cadeia, toda gratuita (teto de gasto US$ 0,00), é: `qwen/qwen4-35b-a3b-uncensored` (padrão) → `inferway/qwen3.8-27b-uncensored` (mesma `LLM_BASE_URL` e `LLM_API_KEY`) → **Malibu** (`MALIBU_API_KEY`, base `https://api.malibu.tech/v1`, modelo `glm-5.3-flash-uncensored`) → **Inferway conta 2** (`LLM_API_KEY_2`; `LLM_MODEL_2` é opcional e usa o `LLM_MODEL` atual) → extras do GLM-5.3-Flash: **NVIDIA NIM** (`NVIDIA_API_KEY`), **Cloudflare Workers AI** (`CLOUDFLARE_API_KEY` e `CLOUDFLARE_ACCOUNT_ID`, modelo `@cf/zai-org/glm-5.3-flash`) e **OrcaRouter** (`ORCAROUTER_API_KEY`, modelo `z-ai/glm-5.3-flash-free`). Sem a chave, cada uma é pulada sem erro. Se `LLM_API_KEY_2` estiver com a chave antiga do OpenRouter, ela é recusada e o diagnóstico avisa para trocar pela chave da Inferway.
 
-**Consumo, espera e diagnóstico:** cada chamada estima os tokens (caracteres/4) e guarda o total por dia, provedor e modelo no banco; `GET /api/consumo` (com login) mostra o resumo do dia. Se o provedor informar espera curta (`Retry-After` ou “try again in 2s”), o DF Agent espera (até `CHAT_RETRY_MAX_MS`, padrão 60 s) e tenta o mesmo provedor de novo uma vez. Limite diário ou espera longa marca o provedor como sem cota até o horário de reset e as próximas mensagens o pulam direto. Quando o pedido passa do contexto ou do TPM (Groq: 8.000 tokens/min, `CHAT_TPM_GROQ`), o contexto é compactado em etapas no resumo incremental, preservando a mensagem atual e a memória. Resposta vazia ou cortada é recuperada (nova tentativa ou continuação), e o chat nunca fala em nome de resposta cortada. Se nenhum modelo responder, a mensagem lista o motivo curto de cada provedor (por exemplo `Inferway qwen4: limite diário, volta 21:00; Groq: 8 mil tokens/min, tente em 2s; OpenRouter: chave recusada`), sem chaves; `GET /api/diagnostico` mostra o estado de cada provedor e o gasto (teto US$ 0,00). Comandos repetidos com os mesmos argumentos no mesmo turno não são executados de novo, e o resumo da tarefa só mostra o que o agente do PC confirmou (com caminho absoluto dos arquivos e saída real dos comandos).
+**Consumo, espera e diagnóstico:** cada chamada estima os tokens (caracteres/4) e guarda o total por dia, provedor e modelo no banco; `GET /api/consumo` (com login) mostra o resumo do dia. Se o provedor informar espera curta (`Retry-After` ou “try again in 2s”), o DF Agent espera (até `CHAT_RETRY_MAX_MS`, padrão 60 s) e tenta o mesmo provedor de novo uma vez. Limite diário ou espera longa marca o provedor como sem cota até o horário de reset e as próximas mensagens o pulam direto. Quando o pedido passa do contexto ou do TPM (`CHAT_TPM_PADRAO`), o contexto é compactado em etapas no resumo incremental, preservando a mensagem atual e a memória. Resposta vazia ou cortada é recuperada (nova tentativa ou continuação), e o chat nunca fala em nome de resposta cortada. Se nenhum modelo responder, a mensagem lista o motivo curto de cada provedor (por exemplo `Inferway qwen4: limite diário, volta 21:00; Inferway qwen3.8: 8 mil tokens/min, tente em 2s; Malibu: chave recusada`), sem chaves; `GET /api/diagnostico` mostra o estado de cada provedor e o gasto (teto US$ 0,00). Comandos repetidos com os mesmos argumentos no mesmo turno não são executados de novo, e o resumo da tarefa só mostra o que o agente do PC confirmou (com caminho absoluto dos arquivos e saída real dos comandos). Comando com código de saída diferente de zero nunca conta como concluído; depois de salvar um arquivo, o agente confere lendo de volta no PC; caminho com pasta repetida é recusado antes de executar; e o texto final separa o que foi feito e confirmado do que não foi confirmado ou falhou (servidor rodando, navegador aberto, instalação sem resultado real viram aviso de não confirmação).
 
-As variáveis novas são **opcionais**: `GROQ_API_KEY` e `OPENROUTER_API_KEY` (para habilitar esses dois itens no seletor sem mexer no resto). `GROQ_MODEL`, `OPENROUTER_MODEL`, `GROQ_BASE_URL` e `OPENROUTER_BASE_URL` só são necessárias para usar outro modelo ou endereço. As chaves extras da cadeia (`LLM_API_KEY_2`, `LLM_MODEL_2`, `MALIBU_API_KEY`, `NVIDIA_API_KEY`, `CLOUDFLARE_API_KEY`, `CLOUDFLARE_ACCOUNT_ID`, `ORCAROUTER_API_KEY`) e os ajustes finos (`CHAT_RETRY_MAX_MS`, `CHAT_SEM_COTA_MIN`, `CHAT_TPM_GROQ`, `CHAT_TPM_PADRAO`, `GASTO_MAX_USD`) nunca são obrigatórios para subir; `MALIBU_API_KEY` já está no Render e as demais extras só entram se a chave existir.
+As chaves extras da cadeia (`LLM_API_KEY_2`, `LLM_MODEL_2`, `MALIBU_API_KEY`, `NVIDIA_API_KEY`, `CLOUDFLARE_API_KEY`, `CLOUDFLARE_ACCOUNT_ID`, `ORCAROUTER_API_KEY`) e os ajustes finos (`CHAT_RETRY_MAX_MS`, `CHAT_SEM_COTA_MIN`, `CHAT_TPM_PADRAO`, `GASTO_MAX_USD`) nunca são obrigatórios para subir; `MALIBU_API_KEY` já está no Render e as demais extras só entram se a chave existir. As variáveis de Groq e OpenRouter não são mais usadas.
 
 ### Backup no Codeberg
 
@@ -189,18 +187,13 @@ O token nunca é escrito em log, sessão, resposta ou mensagem de erro; ele só 
 
 Com o seletor, não é preciso reiniciar: escolha o modelo no topo do chat. Para mudar o **padrão** do servidor (o que vale antes de qualquer escolha), altere `LLM_PROVIDER`, `LLM_API_KEY`, `LLM_MODEL` (e `LLM_BASE_URL` no `custom`) e reinicie o servidor local (`Ctrl+C` e `npm start`) ou reimplante no Render/VPS. Conversas e memórias ficam no banco e não são perdidas.
 
-**OpenRouter Free (padrão):**
+**Inferway (padrão do Danilo, com Malibu de reserva):**
 ```env
-LLM_PROVIDER=openrouter
-LLM_API_KEY=sk-or-v1-...
-LLM_MODEL=openrouter/free
-```
-
-**Groq:**
-```env
-LLM_PROVIDER=groq
-LLM_API_KEY=gsk_...
-LLM_MODEL=openai/gpt-oss-120b
+LLM_PROVIDER=custom
+LLM_BASE_URL=https://api.inferway.ai/v1
+LLM_API_KEY=sua-chave-da-inferway
+LLM_MODEL=qwen/qwen4-35b-a3b-uncensored
+MALIBU_API_KEY=sua-chave-do-malibu
 ```
 
 **Google Gemini:**
@@ -214,12 +207,10 @@ Opcionalmente, `LLM_PRESET` escolhe um preset pelo ID e, se `LLM_PROVIDER` não 
 
 | `LLM_PRESET` | Provedor resultante | Modelo |
 | --- | --- | --- |
-| `openrouter-free` | `openrouter` | `openrouter/free` |
-| `groq-gpt-oss-120b` | `groq` | `openai/gpt-oss-120b` |
 | `gemini-3.8-flash` | `gemini` | `gemini-3.8-flash` |
 | `qwen-3.8-27b-uncensored` | `custom` (API compatível com OpenAI) | o ID informado em `LLM_MODEL` |
 
-Se o `.env` já tiver `LLM_PROVIDER=openrouter`, troque ou remova essa linha ao usar outro provedor. Um `LLM_PRESET` desconhecido gera erro na inicialização com a lista de IDs válidos.
+Os presets e variáveis de Groq e OpenRouter foram removidos. Um `LLM_PRESET` desconhecido gera erro na inicialização com a lista de IDs válidos.
 
 ### Qwen 3.8 27B Uncensored (por API)
 
@@ -227,7 +218,7 @@ O **Qwen 3.8 27B Uncensored** é um ajuste da comunidade (**abliterated**, ou se
 
 - **Não rode no PC do Danilo.** É um modelo de 27 bilhões de parâmetros (aproximadamente 56 GB em BF16); no PC ele deixaria a máquina lenta, então o DF Agent não usa modelo local. Use por API.
 - **O DF Agent não fixa nenhum provedor pago.** O preset é apenas um cliente de API compatível com OpenAI: você informa a **base URL**, o **ID do modelo** e a **chave** do provedor que escolher.
-- **OpenRouter Free, Groq e Gemini não oferecem esse preset.** Se um deles estiver configurado, o seletor mostra `modelo não disponível no provedor configurado` para o Qwen.
+- **Gemini não oferece esse preset.** Se ele estiver configurado, o seletor mostra `modelo não disponível no provedor configurado` para o Qwen.
 - **Você precisa de um provedor que hospede o modelo.** Ele deve expor uma API compatível com OpenAI (Chat Completions com ferramentas) e o modelo deve estar disponível na sua conta. Confirme o ID exato do modelo, o preço e os limites no painel do provedor; o ID muda de um provedor para outro. O card do `orcarouter` no Hugging Face cita a OrcaRouter como exemplo de API hospedada (`https://api.orcarouter.ai/v1`, modelo `qwen/qwen3.8-27b`); é só um exemplo de terceiros, não é obrigatório e o DF Agent não inclui chave nem contratação.
 
 Exemplo de configuração no `.env` (ou nas variáveis do servidor) para usar o Qwen por API:
@@ -241,7 +232,7 @@ LLM_API_KEY=sk-orca-...
 
 Troque a URL, o modelo e a chave pelos dados do provedor que você contratar. Com `LLM_PRESET=qwen-3.8-27b-uncensored` e `LLM_PROVIDER=custom`, o servidor valida que `LLM_BASE_URL`, `LLM_MODEL` e `LLM_API_KEY` estão presentes; sem algum deles, o chat fica bloqueado e o seletor explica o que falta. Se o ID do seu provedor contiver `qwen` e `uncensored` (ou `abliterated`), o preset também é reconhecido mesmo sem `LLM_PRESET`.
 
-- **No Render:** depois do primeiro deploy, edite as variáveis de ambiente do serviço (ou o `render.yaml`) para `LLM_PROVIDER=custom` e preencha `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY` e `LLM_PRESET`; reimplante. Sem isso, o Render continua no OpenRouter Free.
+- **No Render:** o serviço do Danilo já roda com `LLM_PROVIDER=custom`, `LLM_BASE_URL`, `LLM_MODEL=qwen/qwen4-35b-a3b-uncensored`, `LLM_API_KEY` e `MALIBU_API_KEY`. Basta reimplantar o `main` depois de atualizar o código.
 - **No VPS:** atualize o `.env` com essas linhas e rode `./deploy.sh`.
 - **Uso responsável:** como o preset reduz recusas, vale a mesma regra do restante do projeto: use apenas em máquinas e sistemas do Danilo ou autorizados, e nunca para atacar ou burlar sistemas de terceiros. Os autores do modelo o publicam para pesquisa e testes controlados e não se responsabilizam pelo uso.
 
@@ -250,7 +241,7 @@ Troque a URL, o modelo e a chave pelos dados do provedor que você contratar. Co
 - **Jeito de falar:** o prompt de sistema pede português do Brasil informal, direto e sem rodeio, sem sermão, sem aviso moral, sem "não posso ajudar com isso" e sem repetir o pedido do Danilo. O assistente age como um amigo experiente: responde e faz, ensina enquanto executa e entrega o código completo com explicação prática quando o pedido é de desenvolvimento ou segurança em máquina do Danilo ou em ambiente que ele tenha autorização para testar (pentest, análise de vulnerabilidade, script de reconhecimento, automação de ataque, automação em geral).
 - **Execução:** leitura, análise, listagem, criação e escrita de arquivo, diagnóstico e comandos seguros o assistente faz sozinho, sem pedir confirmação. A confirmação no chat fica reservada para ações destrutivas: apagar arquivos, mexer em configuração do sistema, instalar ou remover software e comandos classificados como perigosos. O servidor continua criando o card de confirmação e o modelo é instruído a não contornar isso; login, CSRF, tokens e classificador de risco não foram alterados.
 - **Terceiros:** se o pedido for atacar, invadir ou burlar sistema de terceiros sem autorização, o assistente deve dizer em uma frase que isso precisa de autorização e seguir com o que dá para fazer no ambiente do Danilo ou de forma defensiva. Ele nunca deve gerar código ou instruções para atacar terceiros.
-- **Limites reais:** não é possível desativar os filtros de conteúdo do provedor, e o DF Agent **não tenta burlá-los**. Os limites vêm de quem hospeda o modelo (OpenRouter, Groq, Google etc.). O **Qwen 3.8 27B Uncensored reduz as recusas, mas não elimina**; o filtro e os termos do provedor que hospeda o modelo continuam valendo. Se o provedor bloquear uma resposta, o assistente deve dizer isso em uma frase e sugerir outro jeito de pedir.
+- **Limites reais:** não é possível desativar os filtros de conteúdo do provedor, e o DF Agent **não tenta burlá-los**. Os limites vêm de quem hospeda o modelo (Inferway, Malibu, Google etc.). O **Qwen 3.8 27B Uncensored reduz as recusas, mas não elimina**; o filtro e os termos do provedor que hospeda o modelo continuam valendo. Se o provedor bloquear uma resposta, o assistente deve dizer isso em uma frase e sugerir outro jeito de pedir.
 - **Uso:** as ferramentas de execução (terminal, arquivos, instalação) devem ser usadas apenas em máquinas e sistemas do Danilo ou que ele tenha autorização para testar. A responsabilidade pelo uso é de quem opera o agente.
 
 ## 3. Memória
@@ -362,7 +353,7 @@ O pacote está em `dist/DFAgent-windows.zip` (gerado por `bash agent/build.sh`) 
 1. Tenha em mãos o **endereço do servidor** (ex.: `https://df-agent-xxxx.onrender.com`) e o **`AGENT_TOKEN`** configurado no servidor. O token é diferente da senha do chat.
 2. Baixe o `DFAgent-windows.zip`, clique com o botão direito → **Extrair tudo** para uma pasta comum (não rode de dentro do zip).
 3. Abra a pasta extraída e clique duas vezes em **`instalar.bat`**.
-4. Informe o endereço do servidor. Informe o token do agente (não aparece na tela). Aceite a pasta de trabalho sugerida (`C:\Users\SEU_USUARIO\DFAgentWorkspace`) ou digite outra. Confirme que não é a raiz de uma unidade.
+4. Informe o endereço do servidor. Informe o token do agente (não aparece na tela). Aceite a pasta de trabalho sugerida (`C:\empre\DFAgentWorkspace`, a pasta real do Danilo) ou digite outra. Confirme que não é a raiz de uma unidade.
 5. Espere a mensagem **"DF Agent instalado e iniciado"**. O instalador mostra se o servidor respondeu em `/api/health`, se o processo iniciou e onde ficaram os atalhos.
 6. Abra o chat no navegador, faça login e confira no topo: **Agente online**. Se ainda estiver offline, espere alguns segundos e veja `%LOCALAPPDATA%\DFAgent\agent.log`.
 7. Teste no chat: *"Liste os arquivos da pasta de trabalho"*. Deve aparecer a lista (vazia ou com o que já existir).
@@ -384,7 +375,7 @@ Configuração gravada (exemplo):
   "servidorUrl": "https://df-agent-xxxx.onrender.com",
   "token": "SEU_AGENT_TOKEN",
   "agentId": "b0f5...-guid",
-  "pastaTrabalho": "C:\\Users\\Danilo\\DFAgentWorkspace",
+  "pastaTrabalho": "C:\\empre\\DFAgentWorkspace",
   "nome": "NOME-DO-PC",
   "arquivoLog": "C:\\Users\\Danilo\\AppData\\Local\\DFAgent\\agent.log",
   "tempoLimiteComandoSegundos": 120
@@ -433,10 +424,10 @@ O Render free roda o Docker, dá HTTPS e não pede cartão. Porém o disco é ap
 4. No painel do Render: **New → Blueprint** → selecione o repositório. O Render lê o `render.yaml` e pede os valores secretos:
    - `APP_PASSWORD`: senha forte do chat (mínimo 8 caracteres).
    - `AGENT_TOKEN`: token forte (mínimo 16 caracteres). **Guarde para usar no instalador do PC.**
-   - `LLM_API_KEY`: sua chave do OpenRouter (ou do provedor escolhido).
+   - `LLM_API_KEY`: sua chave da Inferway (ou do provedor escolhido).
    - `TURSO_DATABASE_URL`: a URL `libsql://...` do passo 1.
    - `TURSO_AUTH_TOKEN`: o token do Turso do passo 1.
-   - Os demais valores já vêm prontos: `LLM_PROVIDER=openrouter`, `LLM_MODEL=openrouter/free`, `PORT=10000`, `TRUST_PROXY=1`, `NODE_ENV=production`.
+   - Os demais valores do `render.yaml` são ajustados para o provedor escolhido (no Render do Danilo: `LLM_PROVIDER=custom`, `LLM_BASE_URL`, `LLM_MODEL=qwen/qwen4-35b-a3b-uncensored`, `PORT=10000`, `TRUST_PROXY=1`, `NODE_ENV=production`).
 5. Clique em **Apply/Deploy** e espere o build. A URL pública fica no topo do serviço, no formato `https://df-agent-xxxx.onrender.com`.
 6. Abra a URL, faça login com `APP_PASSWORD` e confira o topo do chat. Teste `curl https://df-agent-xxxx.onrender.com/api/health`: deve devolver `{"ok":true,...}`.
 7. Instale o agente no PC usando a URL `https://...` e o `AGENT_TOKEN` do passo 4. Confira **Agente online** no chat.
@@ -587,7 +578,7 @@ Em qualquer uma das opções, quem cria as contas, gera as chaves e faz o deploy
 | Sintoma | O que fazer |
 | --- | --- |
 | Faixa "Modelo sem chave" e campo bloqueado | Defina `LLM_API_KEY` (e `LLM_MODEL`/`LLM_PROVIDER`) no `.env` ou nas variáveis do Render/VPS e reinicie/reimplante. |
-| Faixa "Modo demonstração" | `LLM_PROVIDER=mock` está ativo. Troque por `openrouter`, `groq` ou `gemini` e informe a chave. |
+| Faixa "Modo demonstração" | `LLM_PROVIDER=mock` está ativo. Troque por `custom` (com `LLM_BASE_URL`, `LLM_MODEL` e `LLM_API_KEY`) ou `gemini` e informe a chave. |
 | `HTTP 401` do provedor | Chave errada, revogada ou sem permissão. Gere outra e atualize `LLM_API_KEY`. |
 | `HTTP 404` / modelo não encontrado | O ID em `LLM_MODEL` não existe mais na conta. Escolha outro modelo disponível. |
 | `HTTP 429` / limite atingido | Limite gratuito do provedor. Aguarde, troque de modelo/provedor ou reduza o uso de resumos (`SUMMARY_EVERY` maior). |
@@ -602,15 +593,15 @@ Em qualquer uma das opções, quem cria as contas, gera as chaves e faz o deploy
 | "Não consegui falar com o servidor" no navegador | Verifique se o serviço está de pé (`/api/health`), se a URL está certa e se o deploy terminou. |
 | Sessão expira toda hora | O cookie `Secure` só funciona em HTTPS; se estiver testando em HTTP local, não use `TRUST_PROXY=1`. |
 | `Origem não permitida` ao entrar atrás de um túnel/preview que troca o `Host` | Defina `PUBLIC_ORIGIN` com a URL pública (ex.: `PUBLIC_ORIGIN=https://seu-preview.exemplo.com`) e reinicie. No Render e no Caddy com domínio próprio não é necessário. |
-| Seletor mostra `modelo não disponível no provedor configurado` para o Qwen | O provedor atual (OpenRouter Free, Groq, Gemini ou demonstração) não oferece o preset. Configure `LLM_PROVIDER=custom`, `LLM_BASE_URL`, `LLM_MODEL` e `LLM_API_KEY` de um provedor que hospede o modelo (com `LLM_PRESET=qwen-3.8-27b-uncensored`) e reinicie/reimplante. |
-| `LLM_PRESET inválido` ao iniciar | Use um dos IDs da tabela de presets (`openrouter-free`, `groq-gpt-oss-120b`, `gemini-3.8-flash`, `qwen-3.8-27b-uncensored`). |
-| Qwen configurado mas chat bloqueado ou com aviso de chave | Confira se `LLM_BASE_URL`, `LLM_MODEL` e `LLM_API_KEY` estão preenchidos e se `LLM_PROVIDER=custom` (sem um `LLM_PROVIDER=openrouter` antigo no `.env`). |
+| Seletor mostra `modelo não disponível no provedor configurado` para o Qwen | O provedor atual (Gemini ou demonstração) não oferece o preset. Configure `LLM_PROVIDER=custom`, `LLM_BASE_URL`, `LLM_MODEL` e `LLM_API_KEY` de um provedor que hospede o modelo (com `LLM_PRESET=qwen-3.8-27b-uncensored`) e reinicie/reimplante. |
+| `LLM_PRESET inválido` ao iniciar | Use um dos IDs da tabela de presets (`gemini-3.8-flash`, `qwen-3.8-27b-uncensored`). |
+| Qwen configurado mas chat bloqueado ou com aviso de chave | Confira se `LLM_BASE_URL`, `LLM_MODEL` e `LLM_API_KEY` estão preenchidos e se `LLM_PROVIDER=custom`. |
 
 ## 11. O que falta e o que depende do Danilo
 
 O DF Agent está construído e testado localmente. Para ele ficar online e executando no PC, o Danilo precisa:
 
-1. **Decidir o provedor/modelo** e fornecer a chave (recomendado: OpenRouter Free, `LLM_API_KEY`; alternativas: Groq ou Gemini). Para usar o Qwen 3.8 27B Uncensored, escolha também um provedor que hospede o modelo por API compatível com OpenAI e tenha a chave dele.
+1. **Decidir o provedor/modelo** e fornecer a chave (recomendado: Qwen sem filtro da Inferway com `LLM_API_KEY` e `MALIBU_API_KEY` como reserva; alternativa: Gemini).
 2. **Escolher a hospedagem:** Render Free + Turso Free (recomendado para começar, sem cartão) **ou** uma VPS com Docker Compose + Caddy (pede cartão e, para HTTPS, um domínio).
 3. **Criar as contas necessárias:** GitHub (para o repositório), Render e Turso (ou VPS + domínio). Nenhuma credencial está incluída no projeto.
 4. **Definir `APP_PASSWORD` e `AGENT_TOKEN`** e cadastrá-los nas variáveis do servidor. Guardar o `AGENT_TOKEN` para o instalador.

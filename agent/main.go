@@ -204,11 +204,17 @@ func carregarConfig(caminho string) (*Config, error) {
 		return nil, errors.New("agentId inválido (use letras, números, _, ., : e -; de 3 a 80 caracteres)")
 	}
 	if cfg.PastaTrabalho == "" {
-		casa, err := os.UserHomeDir()
-		if err != nil {
-			return nil, errors.New("pastaTrabalho não definida e não consegui descobrir a pasta do usuário")
+		if runtime.GOOS == "windows" {
+			// Pasta de trabalho real do Danilo no PC. Ainda pode ser trocada
+			// no config.json ou no instalador.
+			cfg.PastaTrabalho = `C:\empre\DFAgentWorkspace`
+		} else {
+			casa, err := os.UserHomeDir()
+			if err != nil {
+				return nil, errors.New("pastaTrabalho não definida e não consegui descobrir a pasta do usuário")
+			}
+			cfg.PastaTrabalho = filepath.Join(casa, "DFAgentWorkspace")
 		}
-		cfg.PastaTrabalho = filepath.Join(casa, "DFAgentWorkspace")
 	}
 	if !filepath.IsAbs(cfg.PastaTrabalho) {
 		cfg.PastaTrabalho = filepath.Join(filepath.Dir(caminho), cfg.PastaTrabalho)

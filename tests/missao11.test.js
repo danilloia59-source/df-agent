@@ -26,8 +26,6 @@ const MODELO_QWEN4 = 'qwen/qwen4-35b-a3b-uncensored';
 const MODELO_QWEN38 = 'inferway/qwen3.8-27b-uncensored';
 const CHAVE_INFERWAY = 'chave-inferway-m11';
 const CHAVE_INFERWAY2 = 'chave-inferway2-m11';
-const CHAVE_GROQ = 'gsk_groq_m11';
-const CHAVE_OPEN = 'sk-or-open-m11';
 const CHAVE_MALIBU = 'malibu_m11';
 const CHAVE_NVIDIA = 'nvapi_m11';
 const CHAVE_CLOUDFLARE = 'cf_m11';
@@ -35,8 +33,6 @@ const CHAVE_ORCA = 'orca_m11';
 const SEGREDOS = [
   CHAVE_INFERWAY,
   CHAVE_INFERWAY2,
-  CHAVE_GROQ,
-  CHAVE_OPEN,
   CHAVE_MALIBU,
   CHAVE_NVIDIA,
   CHAVE_CLOUDFLARE,
@@ -48,20 +44,18 @@ function semSegredo(valor) {
   for (const s of SEGREDOS) assert.ok(!txt.includes(s), 'nenhuma chave pode vazar');
 }
 
-function envCadeia({ qwenUrl, groqUrl, openUrl, extra = {} } = {}) {
+function envCadeia({ qwenUrl, extra = {} } = {}) {
   return {
     SUMMARY_EVERY: '1000',
     LLM_PROVIDER: 'custom',
     LLM_MODEL: MODELO_QWEN4,
     LLM_API_KEY: CHAVE_INFERWAY,
     ...(qwenUrl ? { LLM_BASE_URL: qwenUrl } : {}),
-    ...(groqUrl ? { GROQ_API_KEY: CHAVE_GROQ, GROQ_BASE_URL: groqUrl } : {}),
-    ...(openUrl ? { OPENROUTER_API_KEY: CHAVE_OPEN, OPENROUTER_BASE_URL: openUrl } : {}),
     ...extra,
   };
 }
 
-test('cadeia de provedores: conta 2 da Inferway depois do OpenRouter, Malibu e extras GLM opcionais; tudo gratuito (US$ 0,00)', () => {
+test('cadeia de provedores: Malibu depois dos Qwen da Inferway, conta 2 e extras GLM opcionais; sem Groq/OpenRouter; tudo gratuito (US$ 0,00)', () => {
   const base = {
     APP_PASSWORD: 'senha-boa-123',
     AGENT_TOKEN: 'token-bom-com-20-caracteres',
@@ -69,8 +63,6 @@ test('cadeia de provedores: conta 2 da Inferway depois do OpenRouter, Malibu e e
     LLM_BASE_URL: 'https://api.inferway.ai/v1',
     LLM_MODEL: MODELO_QWEN4,
     LLM_API_KEY: CHAVE_INFERWAY,
-    GROQ_API_KEY: CHAVE_GROQ,
-    OPENROUTER_API_KEY: CHAVE_OPEN,
     LLM_API_KEY_2: CHAVE_INFERWAY2,
     MALIBU_API_KEY: CHAVE_MALIBU,
     NVIDIA_API_KEY: CHAVE_NVIDIA,
@@ -86,15 +78,14 @@ test('cadeia de provedores: conta 2 da Inferway depois do OpenRouter, Malibu e e
     [
       'qwen-3.8-27b-uncensored',
       'inferway-qwen3.8-27b-uncensored',
-      'groq-gpt-oss-120b',
-      'openrouter-free',
-      'inferway-conta2',
       'malibu-glm5',
+      'inferway-conta2',
       'nvidia-glm5',
       'cloudflare-glm5',
       'orcarouter-glm5',
     ],
   );
+  assert.ok(!opcoes.some((o) => /groq|openrouter/i.test(`${o.id} ${o.provedor}`)), 'Groq e OpenRouter saíram da cadeia');
   const porId = Object.fromEntries(opcoes.map((o) => [o.id, o]));
   assert.equal(porId['inferway-conta2'].apiKey, CHAVE_INFERWAY2);
   assert.equal(porId['inferway-conta2'].modelo, MODELO_QWEN4, 'LLM_MODEL_2 é opcional');
@@ -217,7 +208,6 @@ test('espera curta: respeita "try again in 0.4s" e tenta de novo o mesmo provedo
 });
 
 test('sem cota: provedor com limite diário é marcado até o reset e pulado nas mensagens seguintes; diagnóstico mostra o estado', async () => {
-  const fakeGroq = await iniciarFakeLLM(() => texto('Groq não deveria responder.'));
   const amb = await criarAmbiente({
     handler: (body) => {
       if (body.model === MODELO_QWEN4) {
@@ -225,7 +215,7 @@ test('sem cota: provedor com limite diário é marcado até o reset e pulado nas
       }
       return texto('Resposta do qwen3.8.');
     },
-    env: envCadeia({ groqUrl: fakeGroq.url }),
+    env: envCadeia(),
   });
   try {
     const cliente = criarCliente(amb.base);
@@ -237,7 +227,6 @@ test('sem cota: provedor com limite diário é marcado até o reset e pulado nas
     assert.ok(amb.fake.chamadas.some((c) => c.body.model === MODELO_QWEN4));
     const qwen4Depois1 = amb.fake.chamadas.filter((c) => c.body.model === MODELO_QWEN4).length;
     assert.equal(qwen4Depois1, 1);
-    assert.equal(fakeGroq.chamadas.length, 0);
 
     r = await cliente.post(`/api/conversas/${conv}/mensagens`, { conteudo: 'Oi de novo.' });
     assert.equal(r.status, 200);
@@ -245,7 +234,6 @@ test('sem cota: provedor com limite diário é marcado até o reset e pulado nas
     const qwen4Depois2 = amb.fake.chamadas.filter((c) => c.body.model === MODELO_QWEN4).length;
     assert.equal(qwen4Depois2, 1, 'qwen4 sem cota é pulado até o reset, sem nova tentativa');
     assert.equal(amb.fake.chamadas.filter((c) => c.body.model === MODELO_QWEN38).length, 2);
-    assert.equal(fakeGroq.chamadas.length, 0);
 
     r = await cliente.get('/api/diagnostico');
     assert.equal(r.status, 200);
@@ -257,7 +245,6 @@ test('sem cota: provedor com limite diário é marcado até o reset e pulado nas
     semSegredo(r.dados);
   } finally {
     await amb.fechar();
-    await fakeGroq.fechar();
   }
 });
 test('contexto grande: compacta em etapas, resume o histórico e preserva a mensagem atual e a memória', async () => {
@@ -321,8 +308,7 @@ test('contexto grande: compacta em etapas, resume o histórico e preserva a mens
 });
 
 test('diagnóstico: quando todos falham, a mensagem lista o motivo de cada provedor e o endpoint mostra o estado', async () => {
-  const fakeGroq = await iniciarFakeLLM(() => ({ __status: 500, __erro: 'internal error' }));
-  const fakeOpen = await iniciarFakeLLM(() => ({ __status: 401, __erro: `invalid api key ${CHAVE_OPEN}` }));
+  const fakeMalibu = await iniciarFakeLLM(() => ({ __status: 500, __erro: 'internal error' }));
   const amb = await criarAmbiente({
     handler: (body) => {
       if (body.model === MODELO_QWEN4) {
@@ -331,9 +317,19 @@ test('diagnóstico: quando todos falham, a mensagem lista o motivo de cada prove
       if (body.model === MODELO_QWEN38) {
         return { __status: 429, __erro: 'Rate limit reached for tokens per minute: 8,000; please try again in 0.2s' };
       }
+      if (body.model === 'modelo-conta2') {
+        return { __status: 401, __erro: 'invalid api key' };
+      }
       return texto('não deveria responder');
     },
-    env: envCadeia({ groqUrl: fakeGroq.url, openUrl: fakeOpen.url }),
+    env: envCadeia({
+      extra: {
+        LLM_API_KEY_2: CHAVE_INFERWAY2,
+        LLM_MODEL_2: 'modelo-conta2',
+        MALIBU_API_KEY: CHAVE_MALIBU,
+        MALIBU_BASE_URL: fakeMalibu.url,
+      },
+    }),
   });
   try {
     const cliente = criarCliente(amb.base);
@@ -346,8 +342,8 @@ test('diagnóstico: quando todos falham, a mensagem lista o motivo de cada prove
     assert.match(erro, /Diagnóstico:/);
     assert.match(erro, /Inferway qwen4: limite diário, volta \d{2}:\d{2}/);
     assert.match(erro, /Inferway qwen3\.8: 8 mil tokens\/min, tente em \d+s/);
-    assert.match(erro, /Groq: instabilidade no provedor/);
-    assert.match(erro, /OpenRouter: chave recusada/);
+    assert.match(erro, /Malibu: instabilidade no provedor/);
+    assert.match(erro, /Inferway conta 2: chave recusada/);
     assert.ok(!/Nenhum dos modelos disponíveis respondeu agora \(.*\)\.\s*$/.test(erro), 'não mostra só a frase genérica');
     semSegredo(erro);
 
@@ -357,17 +353,17 @@ test('diagnóstico: quando todos falham, a mensagem lista o motivo de cada prove
     assert.equal(diag.dados.gasto.gastoUsd, 0);
     const p = (id) => diag.dados.provedores.find((x) => x.id === id);
     assert.equal(diag.dados.provedores.find((x) => x.modelo === MODELO_QWEN4).estado, 'sem_cota');
-    assert.equal(p('groq-gpt-oss-120b').estado, 'falhou');
-    assert.equal(p('groq-gpt-oss-120b').motivo, 'instabilidade no provedor');
-    assert.equal(p('openrouter-free').estado, 'falhou');
-    assert.equal(p('openrouter-free').motivo, 'chave recusada');
+    assert.equal(p('malibu-glm5').estado, 'falhou');
+    assert.equal(p('malibu-glm5').motivo, 'instabilidade no provedor');
+    assert.equal(p('inferway-conta2').estado, 'falhou');
+    assert.equal(p('inferway-conta2').motivo, 'chave recusada');
+    assert.ok(!diag.dados.provedores.some((x) => /groq|openrouter/i.test(`${x.id} ${x.provedor}`)));
     semSegredo(diag.dados);
     const conversa = await cliente.get(`/api/conversas/${conv}`);
     assert.equal(conversa.dados.mensagens.length, 1, 'a mensagem do Danilo continua guardada');
   } finally {
     await amb.fechar();
-    await fakeGroq.fechar();
-    await fakeOpen.fechar();
+    await fakeMalibu.fechar();
   }
 });
 
@@ -443,7 +439,7 @@ test('resposta interrompida: resposta vazia tenta de novo e resposta cortada é 
 });
 
 test('tarefa completa interrompida no meio: reassume com o próximo provedor e continua do passo onde parou', async () => {
-  const fakeGroq = await iniciarFakeLLM(() => texto('Tarefa continuada e concluída.'));
+  const fakeMalibu = await iniciarFakeLLM(() => texto('Tarefa continuada e concluída.'));
   const handler = (body) => {
     const ultima = body.messages[body.messages.length - 1];
     if (ultima.role === 'user') {
@@ -453,7 +449,7 @@ test('tarefa completa interrompida no meio: reassume com o próximo provedor e c
   };
   const amb = await criarAmbiente({
     handler,
-    env: envCadeia({ groqUrl: fakeGroq.url }),
+    env: envCadeia({ extra: { MALIBU_API_KEY: CHAVE_MALIBU, MALIBU_BASE_URL: fakeMalibu.url } }),
   });
   let agente = null;
   try {
@@ -470,14 +466,14 @@ test('tarefa completa interrompida no meio: reassume com o próximo provedor e c
     assert.equal(agente.comandos.length, 1, 'o passo já feito não é executado de novo');
     assert.equal(r.dados.mensagens.filter((m) => m.papel === 'user').length, 1);
     assert.equal(r.dados.mensagens.filter((m) => m.papel === 'assistant').length, 1);
-    assert.equal(fakeGroq.chamadas.length, 1);
-    const msgsGroq = fakeGroq.chamadas[0].body.messages;
-    assert.ok(msgsGroq.some((m) => m.role === 'tool' && /a\.txt/.test(m.content)), 'a Groq recebeu o resultado real do passo anterior');
-    assert.ok(msgsGroq.some((m) => m.role === 'assistant' && m.tool_calls?.length), 'manteve o passo executado');
+    assert.equal(fakeMalibu.chamadas.length, 1);
+    const msgsMalibu = fakeMalibu.chamadas[0].body.messages;
+    assert.ok(msgsMalibu.some((m) => m.role === 'tool' && /a\.txt/.test(m.content)), 'a Malibu recebeu o resultado real do passo anterior');
+    assert.ok(msgsMalibu.some((m) => m.role === 'assistant' && m.tool_calls?.length), 'manteve o passo executado');
   } finally {
     if (agente) await agente.parar();
     await amb.fechar();
-    await fakeGroq.fechar();
+    await fakeMalibu.fechar();
   }
 });
 

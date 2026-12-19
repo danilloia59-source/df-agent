@@ -12,11 +12,6 @@ export const PROVEDORES = {
     baseUrl: 'https://openrouter.ai/api/v1',
     modeloPadrao: 'openrouter/free',
   },
-  groq: {
-    nome: 'Groq',
-    baseUrl: 'https://api.groq.com/openai/v1',
-    modeloPadrao: 'openai/gpt-oss-120b',
-  },
   gemini: {
     nome: 'Google Gemini',
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
@@ -42,33 +37,10 @@ export const ID_INFERWAY_QWEN38 = 'inferway-qwen3.8-27b-uncensored';
 export const ROTULO_INFERWAY_QWEN38 = 'Inferway (qwen3.8-27b-uncensored)';
 export const MOTIVO_MODELO_INDISPONIVEL = 'modelo não disponível no provedor configurado';
 
-// Presets de modelo conhecidos pelo DF Agent. Os três primeiros usam os
-// provedores gratuitos já configurados. O preset do Qwen não fixa provedor:
-// é uma API compatível com OpenAI (base URL + modelo + chave) informada pelo
-// Danilo nas variáveis LLM_BASE_URL, LLM_MODEL e LLM_API_KEY.
+// Presets de modelo conhecidos pelo DF Agent. O preset do Qwen não fixa
+// provedor: é uma API compatível com OpenAI (base URL + modelo + chave)
+// informada pelo Danilo nas variáveis LLM_BASE_URL, LLM_MODEL e LLM_API_KEY.
 export const PRESETS_MODELO = [
-  {
-    id: 'openrouter-free',
-    nome: 'OpenRouter Free',
-    provedor: 'openrouter',
-    api: {
-      formato: 'openai-compativel',
-      baseUrl: PROVEDORES.openrouter.baseUrl,
-      modelo: PROVEDORES.openrouter.modeloPadrao,
-    },
-    descricao: 'Modelo gratuito roteado pelo OpenRouter (padrão do DF Agent).',
-  },
-  {
-    id: 'groq-gpt-oss-120b',
-    nome: 'Groq GPT-OSS 120B',
-    provedor: 'groq',
-    api: {
-      formato: 'openai-compativel',
-      baseUrl: PROVEDORES.groq.baseUrl,
-      modelo: PROVEDORES.groq.modeloPadrao,
-    },
-    descricao: 'Modelo gratuito da Groq.',
-  },
   {
     id: 'gemini-3.8-flash',
     nome: 'Gemini 3.8 Flash',
@@ -128,18 +100,6 @@ function avaliarPreset(preset, llm) {
     if (!llm.modelo) faltam.push('LLM_MODEL');
     if (!llm.apiKey) faltam.push('LLM_API_KEY');
     return { disponivel: false, motivo: `para usar por API, configure ${faltam.join(', ')}` };
-  }
-  if (preset.id === 'groq-gpt-oss-120b') {
-    if (!llm.groq?.apiKey) {
-      return { disponivel: false, motivo: 'falta a chave GROQ_API_KEY no servidor (não é preciso colar no chat)' };
-    }
-    return { disponivel: true, motivo: '' };
-  }
-  if (preset.id === 'openrouter-free') {
-    if (!llm.openrouter?.apiKey) {
-      return { disponivel: false, motivo: 'falta a chave OPENROUTER_API_KEY no servidor (não é preciso colar no chat)' };
-    }
-    return { disponivel: true, motivo: '' };
   }
   const mesmoModelo = llm.provedor === preset.provedor && llm.modelo === preset.api.modelo;
   if (!mesmoModelo) return { disponivel: false, motivo: MOTIVO_MODELO_INDISPONIVEL };
@@ -210,7 +170,7 @@ export function carregarConfig(env = process.env) {
     provedorInformado || (presetDef ? presetDef.provedor || 'custom' : 'openrouter');
   if (!PROVEDORES[provedor]) {
     throw new Error(
-      `LLM_PROVIDER inválido: "${provedor}". Use openrouter, groq, gemini, custom ou mock.`,
+      `LLM_PROVIDER inválido: "${provedor}". Use openrouter, gemini, custom ou mock.`,
     );
   }
   const def = PROVEDORES[provedor];
@@ -297,20 +257,6 @@ export function carregarConfig(env = process.env) {
       presetSolicitado,
       configurado: provedor === 'mock' ? true : Boolean(modelo && baseUrl && chaveOk),
       modoSimulado: provedor === 'mock',
-      // Chaves e modelos dos outros provedores gratuitos que o seletor do site
-      // pode usar sem mexer no Render. Nunca vão para a interface.
-      groq: {
-        apiKey: String(env.GROQ_API_KEY || (provedor === 'groq' ? apiKey : '')).trim(),
-        modelo:
-          String(env.GROQ_MODEL || '').trim() || (provedor === 'groq' ? modelo : '') || PROVEDORES.groq.modeloPadrao,
-        baseUrl: (provedor === 'groq' ? baseUrl : String(env.GROQ_BASE_URL || PROVEDORES.groq.baseUrl)).trim().replace(/\/+$/, ''),
-      },
-      openrouter: {
-        apiKey: String(env.OPENROUTER_API_KEY || (provedor === 'openrouter' ? apiKey : '')).trim(),
-        modelo:
-          String(env.OPENROUTER_MODEL || '').trim() || (provedor === 'openrouter' ? modelo : '') || 'openrouter/free',
-        baseUrl: (provedor === 'openrouter' ? baseUrl : String(env.OPENROUTER_BASE_URL || PROVEDORES.openrouter.baseUrl)).trim().replace(/\/+$/, ''),
-      },
       // Conta 2 da Inferway (mesma LLM_BASE_URL, chave e modelo próprios;
       // LLM_MODEL_2 é opcional e usa o modelo atual quando não informado).
       inferway2: {
@@ -354,8 +300,7 @@ export function carregarConfig(env = process.env) {
       esperaMaxMs: inteiroEnv(env.CHAT_RETRY_MAX_MS, 60_000, { min: 0, max: 300_000 }),
       // Tempo padrão de "sem cota" quando o provedor diz limite diário sem hora.
       semCotaPadraoMs: inteiroEnv(env.CHAT_SEM_COTA_MIN, 360, { min: 1, max: 43_200 }) * 60_000,
-      // Limites de tokens por minuto usados para controle preventivo de contexto.
-      tpmGroq: inteiroEnv(env.CHAT_TPM_GROQ, 8000, { min: 1000, max: 10_000_000 }),
+      // Limite de tokens por minuto usado para controle preventivo de contexto.
       tpmPadrao: inteiroEnv(env.CHAT_TPM_PADRAO, 24_000, { min: 1000, max: 10_000_000 }),
     },
   };
@@ -405,19 +350,6 @@ export function infoPublicaLLM(config, selecionadoId = '') {
   let provedorNome = llm.provedorNome;
   let modelo = llm.modelo;
   let configurado = llm.configurado;
-  if (!llm.modoSimulado) {
-    if (presetAtivo.id === 'groq-gpt-oss-120b') {
-      provedor = 'groq';
-      provedorNome = PROVEDORES.groq.nome;
-      modelo = llm.groq.modelo;
-      configurado = Boolean(llm.groq.apiKey);
-    } else if (presetAtivo.id === 'openrouter-free') {
-      provedor = 'openrouter';
-      provedorNome = PROVEDORES.openrouter.nome;
-      modelo = llm.openrouter.modelo;
-      configurado = Boolean(llm.openrouter.apiKey);
-    }
-  }
 
   return {
     provedor,
@@ -456,21 +388,6 @@ export function opcoesRuntimeLLM(config, selecionadoId = '') {
   const mapa = new Map();
   const gratuito = { gratuito: true, custoUsd: 0 };
   mapa.set(padrao.id, { ...base, ...gratuito, id: padrao.id, nome: padrao.nome });
-  if (llm.provedor !== 'groq' && llm.groq?.apiKey) {
-    mapa.set('groq-gpt-oss-120b', {
-      id: 'groq-gpt-oss-120b',
-      nome: 'Groq GPT-OSS 120B',
-      provedor: 'groq',
-      provedorNome: PROVEDORES.groq.nome,
-      baseUrl: llm.groq.baseUrl,
-      modelo: llm.groq.modelo,
-      apiKey: llm.groq.apiKey,
-      appUrl: llm.appUrl,
-      timeoutMs: llm.timeoutMs,
-      maxTokens: llm.maxTokens,
-      ...gratuito,
-    });
-  }
   // Segundo modelo sem censura da Inferway: mesma base URL e mesma chave do
   // provedor custom atual, com cota própria (600 mil tokens/dia). Só entra
   // quando o custom é da Inferway (ou modelo Qwen uncensored) e ainda não é
@@ -501,22 +418,7 @@ export function opcoesRuntimeLLM(config, selecionadoId = '') {
       ...gratuito,
     });
   }
-  if (llm.provedor !== 'openrouter' && llm.openrouter?.apiKey) {
-    mapa.set('openrouter-free', {
-      id: 'openrouter-free',
-      nome: 'OpenRouter Free',
-      provedor: 'openrouter',
-      provedorNome: PROVEDORES.openrouter.nome,
-      baseUrl: llm.openrouter.baseUrl,
-      modelo: llm.openrouter.modelo,
-      apiKey: llm.openrouter.apiKey,
-      appUrl: llm.appUrl,
-      timeoutMs: llm.timeoutMs,
-      maxTokens: llm.maxTokens,
-      ...gratuito,
-    });
-  }
-  // Conta 2 da Inferway: depois do OpenRouter, com chave própria (opcional).
+  // Conta 2 da Inferway: depois do Malibu, com chave própria (opcional).
   if (llm.inferway2?.apiKey && llm.inferway2?.baseUrl && llm.inferway2?.modelo) {
     mapa.set('inferway-conta2', {
       id: 'inferway-conta2',
@@ -604,10 +506,8 @@ export function opcoesRuntimeLLM(config, selecionadoId = '') {
     ativoId,
     padrao.id,
     ID_INFERWAY_QWEN38,
-    'groq-gpt-oss-120b',
-    'openrouter-free',
-    'inferway-conta2',
     'malibu-glm5',
+    'inferway-conta2',
     'nvidia-glm5',
     'cloudflare-glm5',
     'orcarouter-glm5',

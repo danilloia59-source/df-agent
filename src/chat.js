@@ -61,6 +61,163 @@ function pareceSucesso(texto) {
   return /\b(conclu[ií]|feito|feita|executad[oa]|instalad[oa]|rodando|de p[ée]|aberto|criad[oa]|salv[oa]|pronto|apagad[oa]|publicad[oa])\b/i.test(t);
 }
 
+const PADRAO_CODIGO_SAIDA_FALHA = /\[comando terminou com c[oó]digo de sa[ií]da\s+(-?\d+)\]/i;
+
+function codigoSaidaFalha(saida) {
+  const m = String(saida || '').match(PADRAO_CODIGO_SAIDA_FALHA);
+  if (!m) return null;
+  const codigo = Number(m[1]);
+  return Number.isFinite(codigo) && codigo !== 0 ? codigo : null;
+}
+
+// Detecta caminho com a mesma pasta repetida em seguida (ex.:
+// pasta/pasta/arquivo.js), que costuma indicar que o modelo repetiu a pasta.
+function caminhoDuplicadoSuspeito(caminho) {
+  const partes = String(caminho || '')
+    .replace(/\\/g, '/')
+    .split('/')
+    .filter((p) => p && p !== '.')
+    .map((p) => p.toLowerCase());
+  for (let i = 1; i < partes.length; i++) {
+    if (partes[i] === partes[i - 1]) return true;
+  }
+  return false;
+}
+
+function resumoConfirmadoDosPassos(passos) {
+  const feitos = passos.filter((p) => p.ok && !p.pendente && !p.recusado && !p.repetido);
+  if (!feitos.length) return 'nada';
+  return feitos
+    .slice(0, 6)
+    .map((p) => {
+      const a = p.args || {};
+      if (p.ferramenta === 'executar_comando') return `comando \`${String(a.comando || '').slice(0, 60)}\``;
+      if (['escrever_arquivo', 'ler_arquivo', 'apagar_arquivo'].includes(p.ferramenta)) {
+        return `${rotuloFerramenta(p.ferramenta).toLowerCase()} ${String(a.caminho || '').slice(0, 80)}`;
+      }
+      return rotuloFerramenta(p.ferramenta);
+    })
+    .join('; ');
+}
+
+// Diz se o texto tem a afirmação, ignorando quando ela aparece negada
+// (ex.: "não executei nada", "não instalei").
+function afirmaNoTexto(texto, padrao) {
+  const re = new RegExp(padrao.source, padrao.flags.includes('g') ? padrao.flags : `${padrao.flags}g`);
+  let m;
+  while ((m = re.exec(texto))) {
+    const antes = texto.slice(Math.max(0, m.index - 30), m.index);
+    if (!/\b(n[aã]o|nunca|sem)\s+(?:\w+\s+){0,2}$/i.test(antes)) return true;
+    if (m[0] === '') re.lastIndex += 1;
+  }
+  return false;
+}
+
+// Confere se o texto final do modelo afirma algo que os passos reais do agente
+// não confirmam (instalação, servidor rodando, navegador aberto, arquivo
+// criado, comando executado ou promessa sem ação). Devolve a lista dessas
+// afirmações sem confirmação.
+function afirmacoesSemConfirmacao(texto, passos) {
+  const t = String(texto || '');
+  if (!t.trim()) return [];
+  const ok = passos.filter((p) => p.ok && !p.pendente && !p.recusado && !p.repetido);
+  const comandosOk = ok.filter((p) => p.ferramenta === 'executar_comando');
+  const evidenciaComandos = comandosOk
+    .map((p) => `${p.args?.comando || ''} ${p.saida || ''}`)
+    .join(' ')
+    .toLowerCase();
+  const semConfirmacao = [];
+  const adicionar = (frase, confirmado) => {
+    if (!confirmado) semConfirmacao.push(frase);
+  };
+
+  if (afirmaNoTexto(t, /\b(instalei|instalad[oa]s?|depend[eê]ncias instaladas|npm install|pip install|winget install)\b/i)) {
+    const confirmado =
+      ok.some((p) => p.ferramenta === 'instalar_pacote') ||
+      comandosOk.some((p) =>
+        /\b(npm|pnpm|yarn|pip|pip3|winget|choco|apt|apt-get)\b[^\n]{0,60}\b(install|add|ci)\b/i.test(
+          String(p.args?.comando || ''),
+        ),
+      );
+    adicionar('instalação de dependências', confirmado);
+  }
+
+  if (
+    afirmaNoTexto(t, /\b(servidor|site|aplicativo|app)\b[^\n]{0,50}\b(rodando|iniciado|de p[ée]|no ar|online|ativo)\b/i) ||
+    afirmaNoTexto(t, /\brodando na porta\b/i) ||
+    afirmaNoTexto(t, /\blocalhost:\d{2,5}\b/i) ||
+    afirmaNoTexto(t, /\bporta\s+\d{2,5}\b/i)
+  ) {
+    const iniciouAlgo = comandosOk.some((p) =>
+      /\b(node|npm\s+(run\s+)?(start|dev)|npx|python|py|uvicorn|flask|dotnet\s+run|go\s+run|http-server|serve|php\s+-S)\b/i.test(
+        String(p.args?.comando || ''),
+      ),
+    );
+    const respondeu = /(listening|ouvindo|respondendo|running|started|iniciado|rodando|localhost:\d+|porta\s+\d+|http\/\d(?:\.\d)?\s+200|status(?:\s+code)?\s*:?\s*200)/i.test(
+      evidenciaComandos,
+    );
+    adicionar('servidor rodando', iniciouAlgo && respondeu);
+  }
+
+  if (afirmaNoTexto(t, /\b(abri|abriu|aberto)\b[^\n]{0,30}\bnavegador\b|\bnavegador\b[^\n]{0,30}\b(aberto|abri|abriu)\b/i)) {
+    const abriu = comandosOk.some((p) =>
+      /\b(start-process|start|explorer(?:\.exe)?|msedge|chrome|firefox)\b[^\n]{0,100}\b(http|localhost|\d{2,5})/i.test(
+        String(p.args?.comando || ''),
+      ),
+    );
+    adicionar('abertura do navegador', abriu);
+  }
+
+  if (afirmaNoTexto(t, /\b(criei|criad[oa]s?|salvei|salv[oa]s?|escrevi|escrit[oa])\b/i) && /\barquivo|\bscript|\bserver|\bindex|\bprojeto/i.test(t)) {
+    const confirmado =
+      ok.some((p) => p.ferramenta === 'escrever_arquivo' && p.confirmado !== false) ||
+      comandosOk.some((p) => /\b(set-content|out-file|new-item|echo|type\s*>)\b/i.test(String(p.args?.comando || '')));
+    adicionar('criação de arquivo', confirmado);
+  }
+
+  if (afirmaNoTexto(t, /\b(executei|rodei|testei|testad[oa]s?)\b/i)) {
+    adicionar('execução ou teste', comandosOk.length > 0 || ok.some((p) => ehPassoDeTeste(p)));
+  }
+
+  if (!ok.length && afirmaNoTexto(t, /\b(vou|vamos)\s+(instalar|subir|iniciar|rodar|abrir|criar|executar|testar)\b/i)) {
+    // Promessa de ação sem nenhum passo executado neste turno.
+    semConfirmacao.push('promessa sem ação executada');
+  }
+
+  return [...new Set(semConfirmacao)];
+}
+
+function ehPassoDeTeste(passo) {
+  return passo.ferramenta === 'executar_comando' && /\b(test|tests|npm|node|pytest|jest|vitest)\b/i.test(String(passo.args?.comando || ''));
+}
+
+// O texto final separa o que foi feito e confirmado do que não foi confirmado
+// ou falhou. Se não há nada pendente, devolve o texto original intacto.
+function ajustarTextoFinal(textoResposta, passos) {
+  const texto = String(textoResposta || '');
+  const falhas = passos.filter((p) => !p.ok && !p.pendente && !p.recusado && !p.repetido);
+  const semConfirmacao = afirmacoesSemConfirmacao(texto, passos);
+  if (falhas.length && pareceSucesso(texto)) {
+    const motivos = falhas
+      .slice(0, 3)
+      .map((p) => `${rotuloFerramenta(p.ferramenta)}: ${p.erro || 'falhou'}`)
+      .join('; ');
+    const feitos = resumoConfirmadoDosPassos(passos);
+    const problemas = [...falhas.map((p) => `${rotuloFerramenta(p.ferramenta)}: ${p.erro || 'falhou'}`)];
+    for (const f of semConfirmacao) problemas.push(`sem confirmação de ${f}`);
+    return `Não executei tudo o que foi pedido. ${motivos}.\n\n**Feito e confirmado:** ${feitos}\n**Não confirmado ou falhou:** ${[...new Set(problemas)].join('; ')}.\n\n${texto}`;
+  }
+  if (semConfirmacao.length) {
+    const feitos = resumoConfirmadoDosPassos(passos);
+    const problemas = [
+      ...semConfirmacao.map((f) => `sem confirmação de ${f}`),
+      ...falhas.map((p) => `${rotuloFerramenta(p.ferramenta)} falhou: ${p.erro || 'falhou'}`),
+    ];
+    return `Não confirmei com resultado real do agente: ${semConfirmacao.join(', ')}.\n\n**Feito e confirmado:** ${feitos}\n**Não confirmado ou falhou:** ${[...new Set(problemas)].join('; ')}.\n\n${texto}`;
+  }
+  return texto;
+}
+
 function linhaAvisoFallback(f) {
   const base = `> **Aviso:** o modelo escolhido (${f.de}) falhou agora (${f.motivo}). Usei o ${f.para} para continuar sem perder a conversa.`;
   return f.avisoCurto ? `${base} ${f.avisoCurto}` : base;
@@ -263,12 +420,49 @@ export function criarMotorChat({ config, store, llm, hub, logger = console }) {
       }
       const agenteInfo = hub.status().agentes.find((a) => a.online) || null;
       const timeoutMs = nome === 'instalar_pacote' ? config.tempoInstalacaoMs : config.tempoAgenteMs;
+      if (
+        (nome === 'escrever_arquivo' || nome === 'ler_arquivo' || nome === 'apagar_arquivo') &&
+        caminhoDuplicadoSuspeito(args.caminho)
+      ) {
+        throw new Error(
+          `Caminho com pasta repetida ("${args.caminho}"). Use o caminho relativo certo dentro de ${agenteInfo?.workspace || 'C:\\empre\\DFAgentWorkspace'}, sem repetir a pasta.`,
+        );
+      }
       const resultado = await hub.enviarComando(nome, args, { timeoutMs });
       // Só conta como executado quando o agente do PC confirmou (ok === true).
       if (resultado?.ok !== true) {
-        throw new Error(resultado?.erro || 'O agente no PC não conseguiu concluir a ação.');
+        const saidaFalha = String(resultado?.saida || '').trim();
+        const erroAgente = resultado?.erro || 'O agente no PC não conseguiu concluir a ação.';
+        throw new Error(`${erroAgente}${saidaFalha ? ` Saída real: ${truncar(saidaFalha, 1200)}` : ''}`);
       }
       const saida = String(resultado.saida || '').trim();
+      // O agente antigo devolvia ok=true mesmo com código de saída diferente de
+      // zero. Confere a saída real para nunca tratar comando falho como feito.
+      if (nome === 'executar_comando') {
+        const codigo = codigoSaidaFalha(saida);
+        if (codigo !== null) {
+          throw new Error(
+            `O comando terminou com código de saída ${codigo} e não foi concluído.${saida ? ` Saída real: ${truncar(saida, 1200)}` : ''}`,
+          );
+        }
+      }
+      // Depois de salvar um arquivo, confere de verdade no PC se ele existe no
+      // caminho certo (lendo de volta antes de dizer que foi criado).
+      if (nome === 'escrever_arquivo') {
+        let verificacao = null;
+        try {
+          verificacao = await hub.enviarComando('ler_arquivo', { caminho: args.caminho }, { timeoutMs: config.tempoAgenteMs });
+        } catch (erro) {
+          throw new Error(
+            `O arquivo "${args.caminho}" não foi confirmado no PC depois de salvar: ${erro?.message || 'falha ao ler de volta'}`,
+          );
+        }
+        if (verificacao?.ok !== true) {
+          throw new Error(
+            `O arquivo "${args.caminho}" não foi confirmado no PC depois de salvar: ${verificacao?.erro || 'não consegui ler o arquivo de volta'}`,
+          );
+        }
+      }
       return {
         saida: saida || '(ação concluída sem saída)',
         origem: 'pc',
@@ -439,14 +633,7 @@ export function criarMotorChat({ config, store, llm, hub, logger = console }) {
       if (!resposta.toolCalls || resposta.toolCalls.length === 0) {
         const resumo = montarResumoDaTarefa({ passos, maxPassos, repetidosEvitados });
         let textoResposta = resposta.content || '';
-        const falhas = passos.filter((p) => !p.ok && !p.pendente && !p.recusado && !p.repetido);
-        if (falhas.length && pareceSucesso(textoResposta)) {
-          const motivos = falhas
-            .slice(0, 3)
-            .map((p) => `${rotuloFerramenta(p.ferramenta)}: ${p.erro || 'falhou'}`)
-            .join('; ');
-          textoResposta = `Não executei tudo o que foi pedido. ${motivos}.\n\n${textoResposta}`;
-        }
+        textoResposta = ajustarTextoFinal(textoResposta, passos);
         const conteudo = avisoFallback
           ? `${linhaAvisoFallback(avisoFallback)}${textoResposta ? `\n\n${textoResposta}` : ''}`
           : textoResposta;

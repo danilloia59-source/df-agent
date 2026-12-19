@@ -30,10 +30,6 @@ test('configuração padrão usa OpenRouter Free e exige segredos fortes', () =>
   assert.equal(padrao.llm.baseUrl, 'https://openrouter.ai/api/v1');
   assert.equal(padrao.llm.configurado, false);
 
-  const groq = carregarConfig({ ...base, LLM_PROVIDER: 'groq', LLM_API_KEY: 'x' });
-  assert.equal(groq.llm.baseUrl, 'https://api.groq.com/openai/v1');
-  assert.equal(groq.llm.modelo, 'openai/gpt-oss-120b');
-
   const gemini = carregarConfig({ ...base, LLM_PROVIDER: 'gemini', LLM_API_KEY: 'x' });
   assert.equal(gemini.llm.baseUrl, 'https://generativelanguage.googleapis.com/v1beta/openai');
   assert.equal(gemini.llm.modelo, 'gemini-3.8-flash');

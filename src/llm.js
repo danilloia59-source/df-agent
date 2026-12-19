@@ -418,7 +418,7 @@ export function criarLLM(config, { store = null, logger = null } = {}) {
     const { opcoes } = opcoesRuntimeLLM(config, await lerSelecionado());
     const op = opcoes[0];
     if (!op || op.mock) return null;
-    const tpm = op.provedor === 'groq' ? llm.tpmGroq : llm.tpmPadrao;
+    const tpm = llm.tpmPadrao;
     const usado = tokensNoMinuto(chaveOp(op));
     return {
       opId: op.id,
@@ -501,8 +501,6 @@ export function criarLLM(config, { store = null, logger = null } = {}) {
     }
     // Provedores configuráveis que ficaram sem chave (aparecem como "sem chave").
     const opcionais = [
-      ['groq-gpt-oss-120b', 'Groq', 'groq', llm.groq?.apiKey],
-      ['openrouter-free', 'OpenRouter', 'openrouter', llm.openrouter?.apiKey],
       ['inferway-conta2', 'Inferway conta 2', 'custom', llm.inferway2?.apiKey],
       ['malibu-glm5', 'Malibu', 'malibu', llm.malibu?.apiKey],
       ['nvidia-glm5', 'NVIDIA NIM', 'nvidia', llm.nvidia?.apiKey],
@@ -621,7 +619,11 @@ export function criarLLM(config, { store = null, logger = null } = {}) {
       tetoMs: llm.esperaMaxMs,
       cooldownPadraoMs: llm.semCotaPadraoMs,
     });
-    const erro = new LLMError(mensagemDeErroHttp(resposta.status, detalhe, op.provedorNome), {
+    let msgErro = mensagemDeErroHttp(resposta.status, detalhe, op.provedorNome);
+    if (op.id === 'inferway-conta2' && (resposta.status === 401 || resposta.status === 403)) {
+      msgErro += ' Confira se LLM_API_KEY_2 é a chave da Inferway (não a chave antiga do OpenRouter).';
+    }
+    const erro = new LLMError(msgErro, {
       status: resposta.status,
       detalhe,
       analise,
