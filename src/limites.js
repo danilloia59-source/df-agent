@@ -184,6 +184,15 @@ export function motivoDiagnostico(erro, { agora = Date.now() } = {}) {
     const ate = resetEm || erro.semCotaAte || analise.resetEm || 0;
     return ate ? `limite diário, volta ${formatarHora(ate)}` : 'limite diário';
   }
+  // Provedor colocado em espera depois de chave recusada, falta de créditos,
+  // modelo inexistente ou timeout: mostra o motivo real, não "sem cota".
+  if (erro.bloqueado) {
+    if (erro.motivo) return erro.motivo;
+    if (status === 401 || status === 403) return 'chave recusada';
+    if (status === 402) return 'sem créditos';
+    if (status === 404) return 'modelo não encontrado';
+    return 'falhou agora';
+  }
   if (erro.semCotaAte && erro.semCotaAte > agora) {
     return `sem cota até ${formatarHora(erro.semCotaAte)}`;
   }

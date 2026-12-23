@@ -310,6 +310,40 @@ function esperar(ms) {
   return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
 }
 
+// A cota diária gratuita da Inferway (e de outros provedores) volta às 00:00
+// UTC, ou seja, 21:00 de Brasília. Usado para segurar "sem créditos" até lá.
+function proximaMeiaNoiteUtc(agora = Date.now()) {
+  const d = new Date(agora);
+  d.setUTCHours(24, 0, 0, 0);
+  return d.getTime();
+}
+
+// Provedor que não volta em segundos (chave recusada, sem créditos, modelo
+// inexistente ou timeout): devolve { ate, motivo } para tirá-lo da fila por um
+// tempo e não repetir a mesma chamada a cada mensagem ou passo da tarefa.
+function bloqueioParaErro(erro, { agora = Date.now(), falhaMs = 0, timeoutMs = 0 } = {}) {
+  const status = Number(erro?.status || 0);
+  const msg = String(erro?.message || '');
+  const analise = erro?.analise || {};
+  if (status === 401 || status === 403) {
+    if (!falhaMs) return null;
+    return { ate: agora + falhaMs, motivo: 'chave recusada' };
+  }
+  if (status === 402) {
+    const reset = Number(analise.resetEm || 0);
+    return { ate: reset > agora ? reset : proximaMeiaNoiteUtc(agora), motivo: 'sem créditos' };
+  }
+  if (status === 404) {
+    if (!falhaMs) return null;
+    return { ate: agora + falhaMs, motivo: 'modelo não encontrado' };
+  }
+  if (status === 0 && /demorou demais/i.test(msg)) {
+    if (!timeoutMs) return null;
+    return { ate: agora + timeoutMs, motivo: 'sem resposta a tempo' };
+  }
+  return null;
+}
+
 export function criarLLM(config, { store = null, logger = null } = {}) {
   const llm = config.llm;
   const info = infoPublicaLLM(config);
@@ -318,6 +352,9 @@ export function criarLLM(config, { store = null, logger = null } = {}) {
   let selecionadoId;
   // Provedores marcados como "sem cota" até o horário de reset.
   const semCota = new Map();
+  // Provedores em espera depois de chave recusada, sem créditos, modelo
+  // inexistente ou timeout (chave -> { ate, motivo, status }).
+  const bloqueado = new Map();
   // Uso de tokens no último minuto, por provedor/modelo (decisões de TPM).
   const usoMinuto = new Map();
   // Último resultado de cada provedor (para o diagnóstico).
@@ -472,6 +509,8 @@ export function criarLLM(config, { store = null, logger = null } = {}) {
       const chave = chaveOp(op);
       vistos.add(op.provedor + '|' + (op.modelo || ''));
       const cd = semCota.get(chave);
+      const bl = bloqueado.get(chave);
+      const blAtivo = bl && bl.ate > agora ? bl : null;
       const ult = ultimoResultado.get(chave);
       let estado = 'disponivel';
       let motivo = '';
@@ -481,6 +520,9 @@ export function criarLLM(config, { store = null, logger = null } = {}) {
       } else if (cd && cd.ate > agora) {
         estado = 'sem_cota';
         motivo = motivoDiagnostico({ ...(cd.erro || {}), semCotaAte: cd.ate }, { agora });
+      } else if (blAtivo) {
+        estado = 'falhou';
+        motivo = blAtivo.motivo;
       } else if (ult && ult.ok === false) {
         estado = 'falhou';
         motivo = ult.motivo || 'falhou agora';
@@ -495,6 +537,7 @@ export function criarLLM(config, { store = null, logger = null } = {}) {
         estado,
         motivo,
         semCotaAte: cd && cd.ate > agora ? cd.ate : null,
+        bloqueadoAte: blAtivo ? blAtivo.ate : null,
         ultimoUsoEm: ult?.ts || null,
         gratuito: op.gratuito !== false,
       });
@@ -527,6 +570,24 @@ export function criarLLM(config, { store = null, logger = null } = {}) {
       gasto: { tetoUsd: llm.gastoMaxUsd ?? 0, gastoUsd: 0 },
       consumo: await resumoConsumo(),
     };
+  }
+
+  // Remove do detalhe de erro todas as chaves conhecidas (não só a do
+  // provedor chamado): um provedor pode ecoar a chave de outro na mensagem.
+  function limparDetalheProvedor(texto, op) {
+    let t = limparDetalhe(texto, op.apiKey);
+    const chaves = [
+      llm.apiKey,
+      llm.inferway2?.apiKey,
+      llm.malibu?.apiKey,
+      llm.nvidia?.apiKey,
+      llm.cloudflare?.apiKey,
+      llm.orcarouter?.apiKey,
+    ];
+    for (const chave of chaves) {
+      if (chave) t = t.split(chave).join('[chave]');
+    }
+    return t;
   }
 
   async function chamarUmaVez(op, payload, timeoutMs) {
@@ -581,7 +642,7 @@ export function criarLLM(config, { store = null, logger = null } = {}) {
         throw new LLMError('O provedor do modelo devolveu uma resposta inválida (não é JSON).');
       }
       if (!Array.isArray(dados?.choices) || !dados.choices.length) {
-        const detalhe = limparDetalhe(dados?.error?.message || corpoTexto, op.apiKey);
+        const detalhe = limparDetalheProvedor(dados?.error?.message || corpoTexto, op);
         throw new LLMError(`O provedor do modelo não devolveu resposta.${detalhe ? ` Detalhe: ${detalhe}` : ''}`, {
           detalhe,
           vazia: true,
@@ -610,7 +671,7 @@ export function criarLLM(config, { store = null, logger = null } = {}) {
     } catch {
       detalhe = corpoTexto;
     }
-    detalhe = limparDetalhe(detalhe, op.apiKey);
+    detalhe = limparDetalheProvedor(detalhe, op);
 
     const analise = analisarLimite({
       status: resposta.status,
@@ -675,6 +736,22 @@ export function criarLLM(config, { store = null, logger = null } = {}) {
         log(`[llm] ${op.provedor}/${op.modelo} pulado: sem cota até ${formatarHora(cd.ate)}`);
         continue;
       }
+      const bl = bloqueado.get(chave);
+      if (bl && bl.ate > agora) {
+        const erroSkip = new LLMError(
+          bl.status === 402
+            ? `Sem créditos no provedor até ${formatarHora(bl.ate)}.`
+            : `Provedor indisponível (${bl.motivo}) até ${formatarHora(bl.ate)}.`,
+          { status: bl.status || 429, detalhe: bl.motivo, bloqueado: true, motivo: bl.motivo },
+        );
+        erroSkip.semCotaAte = bl.ate;
+        diagnosticos.set(chave, { op, erro: erroSkip });
+        if (!primeiroErro) primeiroErro = erroSkip;
+        ultimoErro = erroSkip;
+        ultimoNome = op.nome;
+        log(`[llm] ${op.provedor}/${op.modelo} pulado: ${bl.motivo} até ${formatarHora(bl.ate)}`);
+        continue;
+      }
 
       const payload = { model: op.modelo, messages, stream: false };
       if (Number.isFinite(temperature)) payload.temperature = temperature;
@@ -704,7 +781,8 @@ export function criarLLM(config, { store = null, logger = null } = {}) {
         } catch (erro) {
           tentativas++;
           if (erro?.name !== 'LLMError') throw erro;
-          registrarUso(op, tokensPedido, 0);
+          // Chamada que falhou não gastou tokens no provedor; conta só a chamada.
+          registrarUso(op, 0, 0);
           erroOp = erro;
           const motivo = motivoDiagnostico(erro, { agora: Date.now() });
           ultimoResultado.set(chave, { ok: false, ts: Date.now(), motivo });
@@ -729,6 +807,20 @@ export function criarLLM(config, { store = null, logger = null } = {}) {
             if (!primeiroErro) primeiroErro = erro;
             ultimoErro = erro;
             throw erro;
+          }
+
+          // Chave recusada, sem créditos, modelo inexistente ou timeout: tira o
+          // provedor da fila por um tempo (até o reset diário no 402; alguns
+          // minutos no timeout; horas em chave/modelo) para não repetir a mesma
+          // chamada inútil a cada passo nem esperar o mesmo timeout de novo.
+          const bloqueio = bloqueioParaErro(erro, {
+            agora: Date.now(),
+            falhaMs: llm.bloqueioFalhaMs,
+            timeoutMs: llm.bloqueioTimeoutMs,
+          });
+          if (bloqueio && bloqueio.ate > Date.now()) {
+            bloqueado.set(chave, { ...bloqueio, status: Number(erro.status || 0) });
+            log(`[llm] ${op.provedor}/${op.modelo} em espera até ${formatarHora(bloqueio.ate)} (${bloqueio.motivo})`);
           }
 
           // Espera curta informada pelo provedor (Retry-After / "try again in 2s"):
@@ -830,14 +922,23 @@ export function criarLLM(config, { store = null, logger = null } = {}) {
     const textoDiag = `Diagnóstico: ${itens.join('; ')}.`;
     const baseErro = ultimoErro || primeiroErro || new LLMError('Falha desconhecida ao chamar o modelo.');
     const soInferway = elegiveis.every((o) => o.provedor === 'custom' && o.baseUrl === elegiveis[0].baseUrl);
+    // Aviso da conta 2 aparece mesmo quando outro provedor é o último da fila.
+    const conta2Recusada = elegiveis.some((o) => {
+      if (o.id !== 'inferway-conta2') return false;
+      const status = Number(diagnosticos.get(chaveOp(o))?.erro?.status || 0);
+      return status === 401 || status === 403;
+    });
+    const avisoConta2 = conta2Recusada
+      ? ' Confira se LLM_API_KEY_2 é a chave da Inferway (não a chave antiga do OpenRouter).'
+      : '';
     if (elegiveis.length === 1 || soInferway) {
-      throw new LLMError(`${baseErro.message}\n\n${textoDiag}`, {
+      throw new LLMError(`${baseErro.message}${avisoConta2}\n\n${textoDiag}`, {
         status: baseErro.status,
         detalhe: baseErro.detalhe,
       });
     }
     const nomes = elegiveis.map((o) => o.nome).join(', ');
-    throw new LLMError(`Nenhum dos modelos disponíveis respondeu agora (${nomes}). Último erro (${ultimoNome}): ${baseErro.message}\n\n${textoDiag}`, {
+    throw new LLMError(`Nenhum dos modelos disponíveis respondeu agora (${nomes}). Último erro (${ultimoNome}): ${baseErro.message}${avisoConta2}\n\n${textoDiag}`, {
       status: baseErro.status,
       detalhe: baseErro.detalhe,
     });

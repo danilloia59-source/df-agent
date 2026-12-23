@@ -300,6 +300,12 @@ export function carregarConfig(env = process.env) {
       esperaMaxMs: inteiroEnv(env.CHAT_RETRY_MAX_MS, 60_000, { min: 0, max: 300_000 }),
       // Tempo padrão de "sem cota" quando o provedor diz limite diário sem hora.
       semCotaPadraoMs: inteiroEnv(env.CHAT_SEM_COTA_MIN, 360, { min: 1, max: 43_200 }) * 60_000,
+      // Provedor que recusou a chave ou não tem o modelo fica fora da fila
+      // por este tempo (minutos). Evita repetir a chamada a cada mensagem.
+      bloqueioFalhaMs: inteiroEnv(env.CHAT_BLOQUEIO_FALHA_MIN, 360, { min: 0, max: 43_200 }) * 60_000,
+      // Provedor que estourou o tempo de resposta fica fora por este tempo
+      // (minutos). Evita esperar o mesmo timeout em cada mensagem/passo.
+      bloqueioTimeoutMs: inteiroEnv(env.CHAT_BLOQUEIO_TIMEOUT_MIN, 10, { min: 0, max: 43_200 }) * 60_000,
       // Limite de tokens por minuto usado para controle preventivo de contexto.
       tpmPadrao: inteiroEnv(env.CHAT_TPM_PADRAO, 24_000, { min: 1000, max: 10_000_000 }),
     },
@@ -418,7 +424,7 @@ export function opcoesRuntimeLLM(config, selecionadoId = '') {
       ...gratuito,
     });
   }
-  // Conta 2 da Inferway: depois do Malibu, com chave própria (opcional).
+  // Conta 2 da Inferway: logo depois dos Qwen, com chave própria (opcional).
   if (llm.inferway2?.apiKey && llm.inferway2?.baseUrl && llm.inferway2?.modelo) {
     mapa.set('inferway-conta2', {
       id: 'inferway-conta2',
@@ -435,7 +441,8 @@ export function opcoesRuntimeLLM(config, selecionadoId = '') {
       ...gratuito,
     });
   }
-  // Malibu (GLM-5.3-Flash uncensored): reserva gratuita com ferramentas.
+  // Malibu (GLM-5.3-Flash uncensored): reserva gratuita com ferramentas,
+  // por último na fila (já ficou "sem resposta a tempo" e atrasava tudo).
   if (llm.malibu?.apiKey && llm.malibu?.baseUrl && llm.malibu?.modelo) {
     mapa.set('malibu-glm5', {
       id: 'malibu-glm5',
@@ -506,11 +513,11 @@ export function opcoesRuntimeLLM(config, selecionadoId = '') {
     ativoId,
     padrao.id,
     ID_INFERWAY_QWEN38,
-    'malibu-glm5',
     'inferway-conta2',
     'nvidia-glm5',
     'cloudflare-glm5',
     'orcarouter-glm5',
+    'malibu-glm5',
   ];
   const vistos = new Set();
   const opcoes = [];

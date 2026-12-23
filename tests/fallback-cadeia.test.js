@@ -118,11 +118,11 @@ test('fallback: Inferway indisponível (429 e 5xx) cai para a Malibu Free', asyn
   }
 });
 
-test('fallback: ordem nova qwen4 -> qwen3.8 -> Malibu -> conta 2 da Inferway', async () => {
-  const fakeMalibu = await iniciarFakeLLM(() => ({ __status: 429, __erro: 'quota exceeded' }));
+test('fallback: ordem nova qwen4 -> qwen3.8 -> conta 2 da Inferway -> Malibu (Malibu por último)', async () => {
+  const fakeMalibu = await iniciarFakeLLM(() => texto('Resposta da Malibu por último.'));
   const amb = await criarAmbiente({
     handler: (body) => {
-      if (body.model === 'modelo-conta2') return texto('Resposta da conta 2.');
+      if (body.model === 'modelo-conta2') return { __status: 429, __erro: 'quota exceeded' };
       return { __status: 429, __erro: 'quota exceeded' };
     },
     env: envCadeia({ malibuUrl: fakeMalibu.url, comConta2: true }),
@@ -134,14 +134,14 @@ test('fallback: ordem nova qwen4 -> qwen3.8 -> Malibu -> conta 2 da Inferway', a
     const r = await cliente.post(`/api/conversas/${conv}/mensagens`, { conteudo: 'Oi.' });
     assert.equal(r.status, 200);
     const final = r.dados.mensagens.at(-1);
-    assert.match(final.conteudo, /Resposta da conta 2\./);
-    assert.match(final.conteudo, /Resposta veio da Inferway conta 2\./);
+    assert.match(final.conteudo, /Resposta da Malibu por último\./);
+    assert.match(final.conteudo, /Resposta veio da Malibu\./);
     assert.deepEqual(
       amb.fake.chamadas.map((c) => c.body.model),
       [MODELO_SEM_FILTRO, MODELO_QWEN38, 'modelo-conta2'],
     );
     assert.equal(amb.fake.chamadas[2].headers.authorization, `Bearer ${CHAVE_INFERWAY2}`);
-    assert.equal(fakeMalibu.chamadas.length, 1, 'Malibu tentada antes da conta 2');
+    assert.equal(fakeMalibu.chamadas.length, 1, 'Malibu tentada só depois da conta 2');
   } finally {
     await amb.fechar();
     await fakeMalibu.fechar();

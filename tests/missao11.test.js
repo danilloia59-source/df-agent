@@ -78,11 +78,11 @@ test('cadeia de provedores: Malibu depois dos Qwen da Inferway, conta 2 e extras
     [
       'qwen-3.8-27b-uncensored',
       'inferway-qwen3.8-27b-uncensored',
-      'malibu-glm5',
       'inferway-conta2',
       'nvidia-glm5',
       'cloudflare-glm5',
       'orcarouter-glm5',
+      'malibu-glm5',
     ],
   );
   assert.ok(!opcoes.some((o) => /groq|openrouter/i.test(`${o.id} ${o.provedor}`)), 'Groq e OpenRouter saíram da cadeia');
