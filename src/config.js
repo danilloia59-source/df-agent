@@ -264,6 +264,13 @@ export function carregarConfig(env = process.env) {
         modelo: String(env.LLM_MODEL_2 || '').trim() || modelo,
         baseUrl: (String(env.LLM_BASE_URL_2 || (provedor === 'custom' ? baseUrl : '')).trim()).replace(/\/+$/, ''),
       },
+      // Conta 3 da Inferway: mesma regra da conta 2 (LLM_MODEL_3 e
+      // LLM_BASE_URL_3 são opcionais e usam os valores atuais quando ausentes).
+      inferway3: {
+        apiKey: String(env.LLM_API_KEY_3 || '').trim(),
+        modelo: String(env.LLM_MODEL_3 || '').trim() || modelo,
+        baseUrl: (String(env.LLM_BASE_URL_3 || (provedor === 'custom' ? baseUrl : '')).trim()).replace(/\/+$/, ''),
+      },
       // Malibu: reserva gratuita com ferramentas (GLM-5.3-Flash uncensored).
       malibu: {
         apiKey: String(env.MALIBU_API_KEY || '').trim(),
@@ -441,6 +448,23 @@ export function opcoesRuntimeLLM(config, selecionadoId = '') {
       ...gratuito,
     });
   }
+  // Conta 3 da Inferway: logo depois da conta 2, com chave própria (opcional).
+  if (llm.inferway3?.apiKey && llm.inferway3?.baseUrl && llm.inferway3?.modelo) {
+    mapa.set('inferway-conta3', {
+      id: 'inferway-conta3',
+      nome: 'Inferway conta 3',
+      provedor: 'custom',
+      provedorNome: 'Inferway',
+      baseUrl: llm.inferway3.baseUrl,
+      modelo: llm.inferway3.modelo,
+      apiKey: llm.inferway3.apiKey,
+      appUrl: llm.appUrl,
+      timeoutMs: llm.timeoutMs,
+      maxTokens: llm.maxTokens,
+      rotulo: 'Inferway conta 3',
+      ...gratuito,
+    });
+  }
   // Malibu (GLM-5.3-Flash uncensored): reserva gratuita com ferramentas,
   // por último na fila (já ficou "sem resposta a tempo" e atrasava tudo).
   if (llm.malibu?.apiKey && llm.malibu?.baseUrl && llm.malibu?.modelo) {
@@ -514,6 +538,7 @@ export function opcoesRuntimeLLM(config, selecionadoId = '') {
     padrao.id,
     ID_INFERWAY_QWEN38,
     'inferway-conta2',
+    'inferway-conta3',
     'nvidia-glm5',
     'cloudflare-glm5',
     'orcarouter-glm5',
