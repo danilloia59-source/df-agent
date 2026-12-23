@@ -193,6 +193,7 @@ export function carregarConfig(env = process.env) {
     host: env.HOST || '0.0.0.0',
     appPassword: String(env.APP_PASSWORD || ''),
     agentToken: String(env.AGENT_TOKEN || ''),
+    brainToken: String(env.BRAIN_AGENT_TOKEN || '').trim(),
     sessionDays: Number(env.SESSION_DAYS || 30),
     dataDir: path.resolve(env.DATA_DIR || './data'),
     dbUrl: String(env.TURSO_DATABASE_URL || '').trim(),
@@ -326,6 +327,9 @@ export function carregarConfig(env = process.env) {
   }
   if (config.agentToken.length < 16) {
     throw new Error('AGENT_TOKEN é obrigatório e precisa ter pelo menos 16 caracteres.');
+  }
+  if (config.brainToken && config.brainToken.length < 16) {
+    throw new Error('BRAIN_AGENT_TOKEN, se definido, precisa ter pelo menos 16 caracteres.');
   }
   if (provedor === 'custom' && (!config.llm.baseUrl || !config.llm.modelo)) {
     throw new Error(

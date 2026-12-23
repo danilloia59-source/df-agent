@@ -23,6 +23,8 @@ services:
         sync: false
       - key: AGENT_TOKEN
         sync: false
+      - key: BRAIN_AGENT_TOKEN
+        sync: false
       - key: LLM_PROVIDER
         value: openrouter
       - key: LLM_MODEL

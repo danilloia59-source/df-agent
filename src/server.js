@@ -204,6 +204,16 @@ export async function criarServidor(config, { logger = console } = {}) {
     }
   }
 
+  async function exigirTokenBrain(req) {
+    const token = extrairBearer(req);
+    if (!config.brainToken) {
+      throw new HttpError(503, 'BRAIN_AGENT_TOKEN não configurado no servidor.');
+    }
+    if (!token || !iguaisSeguro(token, config.brainToken)) {
+      throw new HttpError(401, 'Token do DF BRAIN inválido.');
+    }
+  }
+
   function bloquearLoginSePreciso(ip) {
     const t = tentativasLogin.get(ip);
     if (!t) return;
@@ -417,6 +427,28 @@ export async function criarServidor(config, { logger = console } = {}) {
       const corpo = await lerCorpoJson(req, LIMITE_CORPO_AGENTE);
       const aceito = hub.receberResultado(corpo.agentId, corpo);
       return responderJson(res, 200, { ok: true, aceito });
+    }
+
+    // ------------------------------------------------------- DF BRAIN (credencial exclusiva)
+    if (metodo === 'POST' && rota === '/api/brain/mission') {
+      await exigirTokenBrain(req);
+      const corpo = await lerCorpoJson(req, 65_536);
+      const prompt = typeof corpo.prompt === 'string' ? corpo.prompt.trim() : '';
+      if (!prompt) throw new HttpError(400, 'prompt obrigatório.');
+      if (!hub.estaOnline()) throw new HttpError(409, 'Agente do PC offline.');
+      const resultado = await hub.enviarComando('executar_comando', { comando: prompt }, {
+        timeoutMs: config.tempoAgenteMs,
+      });
+      return responderJson(res, 200, {
+        ok: Boolean(resultado?.ok),
+        output: String(resultado?.saida || ''),
+        erro: String(resultado?.erro || ''),
+      });
+    }
+
+    if (metodo === 'GET' && rota === '/api/brain/health') {
+      await exigirTokenBrain(req);
+      return responderJson(res, 200, { ok: true, app: APP_NAME, versao: APP_VERSION, agente: hub.status() });
     }
 
     // ------------------------------------------------------- exigem login
