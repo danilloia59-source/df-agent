@@ -434,17 +434,42 @@ export async function criarServidor(config, { logger = console } = {}) {
       await exigirTokenBrain(req);
       const corpo = await lerCorpoJson(req, 65_536);
       const prompt = typeof corpo.prompt === 'string' ? corpo.prompt.trim() : '';
-      if (!prompt) throw new HttpError(400, 'prompt obrigatório.');
-      if (!hub.estaOnline()) throw new HttpError(409, 'Agente do PC offline.');
+      if (!prompt) {
+        return responderJson(res, 400, { ok: false, output: '', erro: 'prompt obrigatório.' });
+      }
+      if (!hub.estaOnline()) {
+        return responderJson(res, 409, { ok: false, output: '', erro: 'Agente do PC offline.' });
+      }
       // O DF BRAIN envia uma missão de texto. O DF Agent deve responder com o modelo,
       // não executar o texto como comando no PC.
-      const resposta = await llm.chat({
-        messages: [{ role: 'user', content: prompt }],
-        temperature: 0.4,
-      });
+      // ok: true só sai com texto real do modelo; falha vira ok: false com erro.
+      let resposta;
+      try {
+        resposta = await llm.chat({
+          messages: [{ role: 'user', content: prompt }],
+          temperature: 0.4,
+        });
+      } catch (erro) {
+        const ehLLM = erro instanceof LLMError;
+        const status = ehLLM ? 502 : 500;
+        const mensagem = ehLLM
+          ? `O modelo não respondeu: ${erro?.message || 'falha desconhecida.'}`
+          : 'Erro interno ao chamar o modelo. A missão não foi concluída.';
+        logger.error(`[DF Agent] POST /api/brain/mission: ${erro?.stack || erro}`);
+        return responderJson(res, status, { ok: false, output: '', erro: mensagem });
+      }
+      const textoResposta = String(resposta?.content ?? '').trim();
+      if (!textoResposta) {
+        logger.error('[DF Agent] POST /api/brain/mission: o modelo devolveu resposta vazia.');
+        return responderJson(res, 502, {
+          ok: false,
+          output: '',
+          erro: 'O modelo devolveu uma resposta vazia. A missão não foi concluída.',
+        });
+      }
       return responderJson(res, 200, {
         ok: true,
-        output: String(resposta?.content || ''),
+        output: textoResposta,
         erro: '',
       });
     }

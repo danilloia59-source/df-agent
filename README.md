@@ -183,6 +183,22 @@ Variáveis (só a primeira é obrigatória para o backup funcionar; as outras t�
 
 O token nunca é escrito em log, sessão, resposta ou mensagem de erro; ele só vai no cabeçalho `Authorization` das chamadas ao Codeberg. A sessão do site informa apenas `codeberg.configurado` (sim/não), dono, repositório e link. O backup não altera o GitHub, o código local nem o modelo de IA.
 
+### DF BRAIN: rota `/api/brain/mission`
+
+O DF BRAIN chama `POST /api/brain/mission` com `Authorization: Bearer <BRAIN_AGENT_TOKEN>` e corpo `{ "prompt": "..." }`. A rota só devolve `ok: true` com texto real do modelo; qualquer falha devolve `ok: false`, `output: ""` e `erro` preenchido:
+
+| Situação | HTTP | Corpo |
+| --- | --- | --- |
+| Modelo respondeu texto | 200 | `{ ok: true, output: "texto", erro: "" }` |
+| Modelo devolveu vazio | 502 | `{ ok: false, output: "", erro: "O modelo devolveu uma resposta vazia..." }` |
+| Modelo falhou (erro ou nenhum provedor) | 502 | `{ ok: false, output: "", erro: "O modelo não respondeu: ..." }` |
+| Erro interno inesperado | 500 | `{ ok: false, output: "", erro: "Erro interno ao chamar o modelo..." }` |
+| `prompt` vazio | 400 | `{ ok: false, output: "", erro: "prompt obrigatório." }` |
+| Agente do PC offline | 409 | `{ ok: false, output: "", erro: "Agente do PC offline." }` |
+| Token errado ou ausente | 401 | `{ erro: "Token do DF BRAIN inválido." }` |
+
+**Ajuste necessário no DF BRAIN (PC):** marcar a missão como `succeeded` só com `resposta.ok === true`, HTTP 200 e `output` com texto não vazio. Se o HTTP for diferente de 200, ou `ok` for `false` (ou ausente), ou `output` vier vazio, registrar como falha e guardar `erro` como motivo. Não usar só o HTTP: o corpo de erro também precisa ser lido.
+
 ### Como trocar de modelo
 
 Com o seletor, não é preciso reiniciar: escolha o modelo no topo do chat. Para mudar o **padrão** do servidor (o que vale antes de qualquer escolha), altere `LLM_PROVIDER`, `LLM_API_KEY`, `LLM_MODEL` (e `LLM_BASE_URL` no `custom`) e reinicie o servidor local (`Ctrl+C` e `npm start`) ou reimplante no Render/VPS. Conversas e memórias ficam no banco e não são perdidas.
