@@ -436,13 +436,16 @@ export async function criarServidor(config, { logger = console } = {}) {
       const prompt = typeof corpo.prompt === 'string' ? corpo.prompt.trim() : '';
       if (!prompt) throw new HttpError(400, 'prompt obrigatório.');
       if (!hub.estaOnline()) throw new HttpError(409, 'Agente do PC offline.');
-      const resultado = await hub.enviarComando('executar_comando', { comando: prompt }, {
-        timeoutMs: config.tempoAgenteMs,
+      // O DF BRAIN envia uma missão de texto. O DF Agent deve responder com o modelo,
+      // não executar o texto como comando no PC.
+      const resposta = await llm.chat({
+        messages: [{ role: 'user', content: prompt }],
+        temperature: 0.4,
       });
       return responderJson(res, 200, {
-        ok: Boolean(resultado?.ok),
-        output: String(resultado?.saida || ''),
-        erro: String(resultado?.erro || ''),
+        ok: true,
+        output: String(resposta?.content || ''),
+        erro: '',
       });
     }
 
